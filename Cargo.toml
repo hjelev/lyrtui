@@ -1,6 +1,6 @@
 [package]
 name = "lyrtui"
-version = "0.2.12"
+version = "0.3.0"
 authors = ["Hristo Jelev <jeleff@gmail.com>"]
 edition = "2024"
 repository = "https://github.com/hjelev/lyrtui"
@@ -31,3 +31,7 @@ winresource = "0.1"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+
+[lints.cargo]
+# homepage duplicates repository on purpose: cargo-dist needs it for the Homebrew formula.
+redundant_homepage = "allow"

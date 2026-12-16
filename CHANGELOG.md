@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Added
 - Random Mix menu under My Music: start/stop Random Songs, Albums, Artists or Years mixes, with the running mix marked
 - Don't Stop The Music picker: choose or disable the player's "keep playing" provider from the TUI
@@ -24,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Album tracklists are listed in disc/track order instead of alphabetically (affected albums opened from search results and from the library)
 - Add to queue / replace queue did nothing in the *Recently Played Artists* and *New Music* views
+- With the `/` filter active, playing or removing a song in the Queue or an album played/removed the wrong track; the now-playing highlight and the remove/clear dialogs also used the filtered position
+- A cover image that failed to download was re-requested about four times a second; it is now retried with a growing delay (up to a minute)
+- A slow cover download for a track you had already skipped could replace the current track's art
 
 ## [0.2.12] - 2026-06-14
 
