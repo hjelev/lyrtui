@@ -1,5 +1,7 @@
-use crate::api::FolderItemType;
-use crate::app::{App, LibraryView, MainView, MyMusicEntry, RandomMixEntry, SearchResultItem};
+use crate::api::{FolderItemType, Track};
+use crate::app::{
+    App, FilterBackup, LibraryView, MainView, MyMusicEntry, RandomMixEntry, SearchResultItem,
+};
 use ratatui::widgets::ListState;
 
 /// Extracts a string id from an `Option<&Value>`, falling back to an empty string for `None`/`Null`.
@@ -292,6 +294,35 @@ pub fn normalize_accent_lightness(color: [u8; 3], target_l: u8) -> [u8; 3] {
     let l = (target_l as f32 / 100.0).clamp(0.0, 1.0);
     let (r, g, b) = hsl_to_rgb(h, s, l);
     [r, g, b]
+}
+
+/// Stamp each track with its position in the server-side list. Called when a queue or album
+/// track list arrives, before any local filter narrows it.
+pub fn number_positions(tracks: &mut [Track]) {
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.pos = Some(i);
+    }
+}
+
+/// Server-side position of the row at `idx`. Differs from `idx` while the local filter is active.
+pub fn server_pos(tracks: &[Track], idx: usize) -> usize {
+    tracks.get(idx).and_then(|t| t.pos).unwrap_or(idx)
+}
+
+/// Row index of the track whose server-side position is `pos`, if it is currently shown.
+pub fn row_for_pos(tracks: &[Track], pos: usize) -> Option<usize> {
+    tracks.iter().position(|t| t.pos == Some(pos))
+}
+
+/// Length of the full queue, ignoring a local filter that may have shrunk `app.queue`.
+pub fn full_queue_len(app: &App) -> usize {
+    match &app.local_filter {
+        Some(f) if f.owner == MainView::Queue => match &f.backup {
+            FilterBackup::Tracks(v) => v.len(),
+            _ => app.queue.len(),
+        },
+        _ => app.queue.len(),
+    }
 }
 
 pub fn main_list_len(app: &App) -> usize {

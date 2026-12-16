@@ -99,6 +99,11 @@ pub struct Track {
     pub duration: Option<f64>,
     #[serde(default)]
     pub artwork_url: Option<String>,
+    /// Position of this track in its server-side list (the player's queue or the album's
+    /// playlist order). Assigned on load; stays correct while the local filter shrinks the Vec,
+    /// so server calls that take an index must use this, not the row index.
+    #[serde(skip)]
+    pub pos: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -400,6 +405,7 @@ impl LmsClient {
                     album: v["album"].as_str().map(String::from),
                     duration: v["duration"].as_f64(),
                     artwork_url,
+                    pos: None,
                 }
             })
             .collect())
@@ -1060,6 +1066,7 @@ impl LmsClient {
                     album: v["album"].as_str().map(String::from),
                     duration: v["duration"].as_f64(),
                     artwork_url: None,
+                    pos: None,
                 })
             });
 

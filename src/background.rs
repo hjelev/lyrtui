@@ -52,6 +52,7 @@ pub fn spawn_artwork_fetch(url: String, client: Arc<LmsClient>, tx: mpsc::Sender
             let art_full = crate::artwork::with_rounded_corners(img.clone(), crate::artwork::ART_RADIUS_FULL);
             let _ = tx
                 .send(AppMsg::ArtworkDecoded {
+                    url: url.clone(),
                     img,
                     art_normal,
                     art_full,

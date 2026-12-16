@@ -305,6 +305,22 @@ mod tests {
     }
 
     #[test]
+    fn filtered_rows_keep_server_positions() {
+        use crate::utils::{full_queue_len, number_positions, row_for_pos, server_pos};
+        let mut app = queue_app();
+        number_positions(&mut app.queue);
+        open(&mut app);
+        app.local_filter.as_mut().unwrap().query = "blue".into();
+        recompute(&mut app);
+        // "Blue in Green" is row 0 of the filtered list but position 2 in the real queue.
+        assert_eq!(app.queue.len(), 1);
+        assert_eq!(server_pos(&app.queue, 0), 2);
+        assert_eq!(row_for_pos(&app.queue, 2), Some(0));
+        assert_eq!(row_for_pos(&app.queue, 0), None);
+        assert_eq!(full_queue_len(&app), 3);
+    }
+
+    #[test]
     fn non_filterable_view_is_noop() {
         let mut app = App::new(None);
         app.main_view = MainView::Help;

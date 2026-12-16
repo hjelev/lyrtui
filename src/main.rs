@@ -31,6 +31,9 @@ use std::{
 use tokio::sync::mpsc;
 
 const TICK_RATE: Duration = Duration::from_millis(250);
+/// Retry delay after a failed now-playing artwork fetch: doubles per attempt, capped.
+const ARTWORK_RETRY_BASE: Duration = Duration::from_secs(2);
+const ARTWORK_RETRY_MAX: Duration = Duration::from_secs(60);
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -184,6 +187,8 @@ async fn run(
     let mut album_art_full: Option<StatefulProtocol> = None;
     let mut last_artwork_image: Option<image::DynamicImage> = None;
     let mut last_artwork_url: Option<String> = None;
+    // Backoff state for a failed fetch of `last_artwork_url`: (next attempt at, attempts so far).
+    let mut artwork_retry: Option<(Instant, u32)> = None;
     let mut sidebar_state = ListState::default();
     let mut main_state = ListState::default();
     let mut last_main_click: Option<(Instant, usize)> = None;
@@ -323,7 +328,12 @@ async fn run(
         while let Ok(msg) = rx.try_recv() {
             had_msgs = true;
             match msg {
-                AppMsg::ArtworkDecoded { img, art_normal, art_full, accent, dimensions } => {
+                AppMsg::ArtworkDecoded { url, img, art_normal, art_full, accent, dimensions } => {
+                    // A fetch for a track we have since skipped past: don't show its art.
+                    if last_artwork_url.as_deref() != Some(url.as_str()) {
+                        continue;
+                    }
+                    artwork_retry = None;
                     if let Some(c) = accent {
                         app.accent_color = Some(c);
                     }
@@ -347,8 +357,14 @@ async fn run(
                     failed_thumbs.insert(url);
                 }
                 AppMsg::ArtworkFetchFailed(url) => {
+                    // Keep `last_artwork_url` so the loop below doesn't refetch on the very next
+                    // iteration; schedule a retry with exponential backoff instead.
                     if last_artwork_url.as_deref() == Some(url.as_str()) {
-                        last_artwork_url = None;
+                        let attempts = artwork_retry.map_or(0, |(_, n)| n) + 1;
+                        let delay = ARTWORK_RETRY_BASE
+                            .saturating_mul(1 << (attempts - 1).min(5))
+                            .min(ARTWORK_RETRY_MAX);
+                        artwork_retry = Some((Instant::now() + delay, attempts));
                     }
                 }
                 AppMsg::ArtistArtworkResolved(artist_id, url) => {
@@ -361,8 +377,11 @@ async fn run(
                     app.folder_artwork.insert(folder_id, url);
                 }
                 AppMsg::Connected if app.connection != app::ConnectionState::Connected => {
-                    // Thumbnails that failed while the server was unreachable deserve a retry.
+                    // Thumbnails/artwork that failed while the server was unreachable deserve a retry.
                     failed_thumbs.clear();
+                    if let Some((at, _)) = artwork_retry.as_mut() {
+                        *at = Instant::now();
+                    }
                     handle_msg(&mut app, AppMsg::Connected, &client, &tx).await;
                 }
                 other => handle_msg(&mut app, other, &client, &tx).await,
@@ -376,6 +395,7 @@ async fn run(
             .and_then(|np| np.artwork_url.clone());
         if current_url != last_artwork_url {
             last_artwork_url = current_url.clone();
+            artwork_retry = None;
             album_art = None;
             last_artwork_image = None;
             // Only clear the image size when the new track has no artwork — if artwork is
@@ -387,6 +407,14 @@ async fn run(
             if let Some(url) = current_url {
                 background::spawn_artwork_fetch(url, client.clone(), tx.clone());
             }
+        } else if let Some((at, n)) = artwork_retry
+            && Instant::now() >= at
+            && let Some(url) = current_url
+        {
+            // Retry a failed fetch for the same track once its backoff has elapsed. Push the
+            // deadline out until the result comes back so we don't fire again meanwhile.
+            artwork_retry = Some((Instant::now() + ARTWORK_RETRY_MAX, n));
+            background::spawn_artwork_fetch(url, client.clone(), tx.clone());
         }
 
         let term_h = terminal.size().map(|s| s.height).unwrap_or(24);
@@ -677,8 +705,9 @@ async fn handle_msg(
                 app.now_playing = Some(np);
             }
         }
-        AppMsg::QueueLoaded(pid, q) => {
+        AppMsg::QueueLoaded(pid, mut q) => {
             if app.active_player.as_deref() == Some(pid.as_str()) {
+                utils::number_positions(&mut q);
                 app.queue = q;
                 // The now-playing loop reloads the queue periodically; re-apply an active
                 // queue filter so the refresh doesn't discard it.
@@ -702,7 +731,11 @@ async fn handle_msg(
             app.dstm_providers = list;
         }
         AppMsg::AlbumsLoaded(a) => { app.albums = a; app.is_loading = false; }
-        AppMsg::TracksLoaded(t) => { app.tracks = t; app.is_loading = false; }
+        AppMsg::TracksLoaded(mut t) => {
+            utils::number_positions(&mut t);
+            app.tracks = t;
+            app.is_loading = false;
+        }
         AppMsg::RecentArtistsLoaded(a) => { app.recent_artists = a; app.is_loading = false; }
         AppMsg::NewMusicLoaded(a) => { app.new_music = a; app.is_loading = false; }
         AppMsg::RadioItemsLoaded(items) => {

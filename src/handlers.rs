@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKin
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
-use crate::api::{FolderItemType, LmsClient, PlaySource};
+use crate::api::{FolderItemType, LmsClient, PlaySource, Track};
 use crate::app::{
     App, AppMsg, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
     MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, SyncModal,
@@ -279,13 +279,14 @@ fn handle_delete_queue_mouse(
 ) {
     let (col, row) = (mouse.column, mouse.row);
     if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
-        let queue_len = app.queue.len();
+        let queue_len = utils::full_queue_len(app);
+        let pos = utils::server_pos(&app.queue, idx);
         let (popup, opt_rects) = ui::compute_delete_queue_button_rects(terminal_area);
         let clicked = opt_rects.iter().enumerate().find_map(|(i, r)| {
             if point_in(col, row, *r) { Some(i as u8) } else { None }
         });
         if let Some(choice) = clicked {
-            let enabled = [true, idx > 0, idx + 1 < queue_len, true, true];
+            let enabled = [true, pos > 0, pos + 1 < queue_len, true, true];
             if enabled[choice as usize] {
                 app.confirm_delete_queue_item = None;
                 app.delete_queue_selected_button = 0;
@@ -442,8 +443,9 @@ async fn handle_full_art_mouse(
                     if idx < app.queue.len() {
                         app.main_selected = idx;
                         if let Some(pid) = app.active_pid() {
+                            let pos = utils::server_pos(&app.queue, idx);
                             spawn_fire(client, move |c| async move {
-                                c.play_track_index(&pid, idx).await
+                                c.play_track_index(&pid, pos).await
                             });
                         }
                     }
@@ -1065,32 +1067,43 @@ fn execute_delete_queue_choice(
     queue_len: usize,
 ) {
     let Some(pid) = app.active_pid() else { return };
+    // `idx` is the row; the server needs the track's queue position. They differ while the local
+    // filter is active. `queue_len` is the full (unfiltered) queue length.
+    let pos = utils::server_pos(&app.queue, idx);
+    let p_of = |t: &Track| t.pos.unwrap_or(0);
     match choice {
         0 => {
             if idx < app.queue.len() {
                 let name = app.queue[idx].title.clone();
                 spawn_status(client, tx, format!("Removed \"{}\" from queue", name),
-                    move |c| async move { c.delete_queue_item(&pid, idx).await });
+                    move |c| async move { c.delete_queue_item(&pid, pos).await });
                 app.queue.remove(idx);
+                // Keep the remaining rows' positions in step with the server until the reload.
+                for t in app.queue.iter_mut().filter(|t| p_of(t) > pos) {
+                    t.pos = Some(p_of(t) - 1);
+                }
                 if !app.queue.is_empty() && app.main_selected >= app.queue.len() {
                     app.main_selected = app.queue.len() - 1;
                 }
             }
         }
         1 => {
-            if idx > 0 {
-                spawn_status(client, tx, format!("Removed {} songs before this", idx),
-                    move |c| async move { c.delete_queue_items_before(&pid, idx).await });
-                app.queue.drain(0..idx);
+            if pos > 0 {
+                spawn_status(client, tx, format!("Removed {} songs before this", pos),
+                    move |c| async move { c.delete_queue_items_before(&pid, pos).await });
+                app.queue.retain(|t| p_of(t) >= pos);
+                for t in app.queue.iter_mut() {
+                    t.pos = Some(p_of(t) - pos);
+                }
                 app.main_selected = 0;
             }
         }
         2 => {
-            let after = queue_len.saturating_sub(idx + 1);
+            let after = queue_len.saturating_sub(pos + 1);
             if after > 0 {
                 spawn_status(client, tx, format!("Removed {} songs after this", after),
-                    move |c| async move { c.delete_queue_items_after(&pid, idx, queue_len).await });
-                app.queue.truncate(idx + 1);
+                    move |c| async move { c.delete_queue_items_after(&pid, pos, queue_len).await });
+                app.queue.retain(|t| p_of(t) <= pos);
                 if app.main_selected > idx { app.main_selected = idx; }
             }
         }
@@ -1111,8 +1124,9 @@ pub async fn handle_confirm_delete_queue_item_key(
     tx: &mpsc::Sender<AppMsg>,
 ) {
     let Some(idx) = app.confirm_delete_queue_item else { return };
-    let queue_len = app.queue.len();
-    let enabled = [true, idx > 0, idx + 1 < queue_len, true, true];
+    let queue_len = utils::full_queue_len(app);
+    let pos = utils::server_pos(&app.queue, idx);
+    let enabled = [true, pos > 0, pos + 1 < queue_len, true, true];
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             app.delete_queue_selected_button =
@@ -1707,9 +1721,9 @@ pub async fn handle_action(
         Action::Select => {
             if app.full_art_mode {
                 if let Some(pid) = app.active_pid() {
-                    let idx = app.main_selected;
+                    let pos = utils::server_pos(&app.queue, app.main_selected);
                     spawn_fire(client, move |c| async move {
-                        c.play_track_index(&pid, idx).await
+                        c.play_track_index(&pid, pos).await
                     });
                 }
             } else if app.focus_sidebar {
@@ -1986,10 +2000,9 @@ fn now_playing_queue_index(app: &App) -> usize {
         Some(np) => np,
         None => return 0,
     };
-    if let Some(idx) = np.playlist_cur_index
-        && idx < app.queue.len()
-    {
-        return idx;
+    // Map the server position to a row: they differ while the local filter is active.
+    if let Some(row) = np.playlist_cur_index.and_then(|p| utils::row_for_pos(&app.queue, p)) {
+        return row;
     }
     // Fallback: find by title
     let title = &np.title;
@@ -2686,10 +2699,11 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 let c = client.clone();
                 match album_id {
                     Some(aid) => {
+                        let pos = utils::server_pos(&app.tracks, idx);
                         tokio::spawn(async move {
                             let _ = c.play_album(&pid, &aid).await;
                             tokio::time::sleep(Duration::from_millis(300)).await;
-                            let _ = c.play_track_index(&pid, idx).await;
+                            let _ = c.play_track_index(&pid, pos).await;
                         });
                     }
                     None => {
@@ -2705,9 +2719,9 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         }
         MainView::Queue => {
             if let Some(pid) = app.active_pid() {
-                let idx = app.main_selected;
+                let pos = utils::server_pos(&app.queue, app.main_selected);
                 spawn_fire(client, move |c| async move {
-                    c.play_track_index(&pid, idx).await
+                    c.play_track_index(&pid, pos).await
                 });
             }
         }

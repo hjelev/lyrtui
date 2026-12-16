@@ -1,4 +1,5 @@
 use crate::api::{FolderItemType, NowPlaying, RandomMixKind, Track};
+use crate::utils;
 use crate::app::{
     App, ConfigModal, ConnectionState, IMAGE_PROTOCOLS, LibraryView, MainView, MyMusicEntry, RandomMixEntry,
     SearchResultItem, SearchScope, SidebarItem, SyncModal,
@@ -664,7 +665,7 @@ pub fn draw(
     if app.confirm_clear_queue {
         draw_confirm_clear_queue(
             f,
-            app.queue.len(),
+            utils::full_queue_len(app),
             app.clear_queue_selected_button,
             app.effective_accent(),
             app.use_nerd_icons,
@@ -676,14 +677,14 @@ pub fn draw(
     }
 
     if let Some(idx) = app.confirm_delete_queue_item {
-        let queue_len = app.queue.len();
+        let queue_len = utils::full_queue_len(app);
         let track = app.queue.get(idx);
         let title = track.map(|t| t.title.as_str()).unwrap_or("");
         let artist = track.and_then(|t| t.artist.as_deref()).unwrap_or("");
         let album = track.and_then(|t| t.album.as_deref()).unwrap_or("");
         let accent = app.effective_accent();
         draw_confirm_delete_queue_item(
-            f, title, artist, album, idx, queue_len,
+            f, title, artist, album, utils::server_pos(&app.queue, idx), queue_len,
             app.delete_queue_selected_button, accent,
         );
     }
@@ -1342,10 +1343,12 @@ fn draw_queue(
         total,
         |i| {
             let t = &app.queue[i];
-            let is_current = cur_idx.map(|idx| idx == i).unwrap_or(false);
+            // Compare/number by server position: rows shift while the local filter is active.
+            let pos = t.pos.unwrap_or(i);
+            let is_current = cur_idx == Some(pos);
             track_row_item(
                 t,
-                i,
+                pos,
                 is_current,
                 t.artwork_url.clone(),
                 mid,

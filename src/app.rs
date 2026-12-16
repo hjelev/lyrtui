@@ -688,6 +688,7 @@ pub enum AppMsg {
     RandomMixStateLoaded(bool, Option<RandomMixKind>), // plugin available, active mix
     DstmProvidersLoaded(Vec<DstmProvider>),
     ArtworkDecoded {
+        url: String, // the artwork URL this image was fetched for
         img: image::DynamicImage,
         art_normal: image::DynamicImage, // with_rounded_corners pre-applied
         art_full: image::DynamicImage,   // with_rounded_corners pre-applied
@@ -696,7 +697,7 @@ pub enum AppMsg {
     },
     ThumbnailLoaded(String, image::DynamicImage, ratatui_image::protocol::StatefulProtocol), // url, pre-resized image, pre-encoded protocol
     ThumbnailFailed(String),                      // url
-    ArtworkFetchFailed(String),                   // url — resets retry gate so next poll retries
+    ArtworkFetchFailed(String),                   // url — schedules a backoff retry
     ArtistArtworkResolved(String, Option<String>), // artist_id, resolved cover url (None = no art)
     FolderArtworkResolved(u32, Option<String>),    // folder_id, resolved cover url (None = no art)
     PlayerVolumesLoaded(HashMap<String, u8>),
