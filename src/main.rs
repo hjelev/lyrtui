@@ -688,6 +688,19 @@ async fn handle_msg(
         AppMsg::ArtistsLoaded(a) => app.artists = a,
         AppMsg::AlbumArtistsLoaded(a) => app.album_artists = a,
         AppMsg::PlaylistsLoaded(p) => { app.playlists = p; app.is_loading = false; }
+        AppMsg::RandomMixStateLoaded(avail, active) => {
+            app.random_mix_available = Some(avail);
+            app.random_mix_active = active;
+        }
+        AppMsg::DstmProvidersLoaded(list) => {
+            // Keep the picker cursor on the active provider when the list first arrives.
+            if matches!(app.main_view, MainView::DontStopTheMusic) && app.dstm_providers.is_empty()
+                && let Some(i) = list.iter().position(|p| p.selected)
+            {
+                app.main_selected = i;
+            }
+            app.dstm_providers = list;
+        }
         AppMsg::AlbumsLoaded(a) => { app.albums = a; app.is_loading = false; }
         AppMsg::TracksLoaded(t) => { app.tracks = t; app.is_loading = false; }
         AppMsg::RecentArtistsLoaded(a) => { app.recent_artists = a; app.is_loading = false; }

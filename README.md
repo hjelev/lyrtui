@@ -40,6 +40,8 @@ Browse and search your music library, internet radio, and installed streaming ap
 - **Cover-art thumbnails** in every library list — albums use their real cover art (via the LMS coverid, not the placeholder), artists/album-artists show a representative cover resolved from one of their albums, and folders show the cover of their first track (descending through subfolders for multi-disc/discography layouts)
 - **Recently Played Artists** — quickly jump back to artists you've been listening to, sorted by last played
 - **New Music** — browse recently added albums at a glance
+- **Random Mix** (My Music → Random Mix) — start an endless Random Songs / Albums / Artists / Years mix on the active player, stop it, and see which mix is running (needs the server's *Random Mix* plugin enabled)
+- **Don't Stop The Music** — pick what the player keeps playing when the queue runs out (any provider or favourite the server offers, or Disabled), from the same Random Mix menu
 - **Search** your music library (artists, albums, tracks, playlists) — type a query, press Enter, then drill in or play results directly
 - **Local filter** (`/`) — instantly narrow the list you're already viewing (any library list, the queue, radio, apps, favourites). Type to filter live by title and artist; `Esc` or `Backspace` restores the full list, and changing views clears it automatically. Press `↓` to move from the filter box into the results; press `↑` at the top result to jump back into the filter box
 - Browse and play internet radio via Lyrion's radio services (TuneIn, etc.) with full hierarchical navigation

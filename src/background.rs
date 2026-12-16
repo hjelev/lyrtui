@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-use crate::api::{Album, Artist, LmsClient, RadioItem};
+use crate::api::{Album, Artist, DstmProvider, LmsClient, RadioItem, RandomMixKind};
 use crate::app::{App, AppMsg, SearchResultItem, SearchScope};
 use crate::utils;
 
@@ -461,4 +461,73 @@ pub fn resolve_folder_art(
             let _ = t.send(AppMsg::FolderArtworkResolved(folder_id, url)).await;
         });
     }
+}
+
+/// Query whether Random Mix is available and which mix is running on `pid`.
+pub fn load_random_mix_state(pid: String, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+    spawn_if_ok(
+        client,
+        tx,
+        |c| async move { c.random_mix_state(&pid).await },
+        |(avail, active)| AppMsg::RandomMixStateLoaded(avail, active),
+    );
+}
+
+/// Fetch the "Don't Stop The Music" provider list for `pid`.
+pub fn load_dstm_providers(pid: String, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+    spawn_if_ok(
+        client,
+        tx,
+        |c| async move { c.dstm_providers(&pid).await },
+        AppMsg::DstmProvidersLoaded,
+    );
+}
+
+/// Start (`Some(kind)`) or stop (`None`) a Random Mix on `pid`, report the outcome, then
+/// refresh the mix state so the menu marker follows.
+pub fn random_mix_action(
+    pid: String,
+    kind: Option<RandomMixKind>,
+    client: Arc<LmsClient>,
+    tx: mpsc::Sender<AppMsg>,
+) {
+    tokio::spawn(async move {
+        let res = match kind {
+            Some(k) => client.start_random_mix(&pid, k).await,
+            None => client.stop_random_mix(&pid).await,
+        };
+        let msg = match (res, kind) {
+            (Ok(()), Some(k)) => format!("Started {}", k.label()),
+            (Ok(()), None) => "Random Mix stopped".to_string(),
+            (Err(_), _) => "Random Mix request failed".to_string(),
+        };
+        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+        // The plugin fills the queue asynchronously; give it a moment before re-reading.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if let Ok((avail, active)) = client.random_mix_state(&pid).await {
+            let _ = tx.send(AppMsg::RandomMixStateLoaded(avail, active)).await;
+        }
+    });
+}
+
+/// Set the "Don't Stop The Music" provider for `pid`, then reload the provider list.
+pub fn set_dstm_provider(
+    pid: String,
+    provider: DstmProvider,
+    client: Arc<LmsClient>,
+    tx: mpsc::Sender<AppMsg>,
+) {
+    tokio::spawn(async move {
+        let msg = match client.set_dstm_provider(&pid, &provider.value).await {
+            Ok(()) if provider.value == serde_json::json!(0) => {
+                "Don't Stop The Music disabled".to_string()
+            }
+            Ok(()) => format!("Don't Stop The Music: {}", provider.label),
+            Err(_) => "Could not change Don't Stop The Music".to_string(),
+        };
+        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+        if let Ok(list) = client.dstm_providers(&pid).await {
+            let _ = tx.send(AppMsg::DstmProvidersLoaded(list)).await;
+        }
+    });
 }

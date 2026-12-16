@@ -1,4 +1,4 @@
-use crate::api::{Album, Artist, FolderItem, NowPlaying, Player, Playlist, RadioItem, Track};
+use crate::api::{Album, Artist, DstmProvider, FolderItem, NowPlaying, Player, Playlist, RadioItem, RandomMixKind, Track};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -51,10 +51,11 @@ pub enum MyMusicEntry {
     Tracks,
     Playlists,
     Folders,
+    RandomMix,
 }
 
 impl MyMusicEntry {
-    pub const ALL: [MyMusicEntry; 8] = [
+    pub const ALL: [MyMusicEntry; 9] = [
         MyMusicEntry::Artists,
         MyMusicEntry::AlbumArtists,
         MyMusicEntry::RecentlyPlayedArtists,
@@ -63,6 +64,27 @@ impl MyMusicEntry {
         MyMusicEntry::Tracks,
         MyMusicEntry::Playlists,
         MyMusicEntry::Folders,
+        MyMusicEntry::RandomMix,
+    ];
+}
+
+/// Rows of the "Random Mix" menu (reached from My Music), in display order. Shared by
+/// `ui::draw_random_mix` and `handlers::select_random_mix`, like `MyMusicEntry::ALL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RandomMixEntry {
+    Start(RandomMixKind),
+    Stop,
+    DontStopTheMusic,
+}
+
+impl RandomMixEntry {
+    pub const ALL: [RandomMixEntry; 6] = [
+        RandomMixEntry::Start(RandomMixKind::Tracks),
+        RandomMixEntry::Start(RandomMixKind::Albums),
+        RandomMixEntry::Start(RandomMixKind::Artists),
+        RandomMixEntry::Start(RandomMixKind::Years),
+        RandomMixEntry::Stop,
+        RandomMixEntry::DontStopTheMusic,
     ];
 }
 
@@ -70,6 +92,10 @@ impl MyMusicEntry {
 pub enum MainView {
     Library(LibraryView),
     MyMusic,
+    /// Random Mix menu: start/stop a RandomPlay mix and open the Don't Stop The Music picker.
+    RandomMix,
+    /// Picker listing the server's "Don't Stop The Music" providers for the active player.
+    DontStopTheMusic,
     Queue,
     Players,
     Radio,
@@ -359,6 +385,13 @@ pub struct App {
     pub playlists: Vec<Playlist>,
     pub recent_artists: Vec<Artist>,
     pub new_music: Vec<Album>,
+    /// Random Mix plugin status for the active player: `None` = not yet queried,
+    /// `Some(false)` = plugin not enabled on the server.
+    pub random_mix_available: Option<bool>,
+    /// The Random Mix currently running on the active player, if any.
+    pub random_mix_active: Option<RandomMixKind>,
+    /// "Don't Stop The Music" choices for the active player (empty = unknown / plugin missing).
+    pub dstm_providers: Vec<DstmProvider>,
     /// Lazily resolved per-artist cover art: artist_id → resolved cover URL. A present key with
     /// `None` means "resolved, but the artist has no art" (so we stop retrying); an absent key
     /// means "not yet resolved". See [`crate::api::LmsClient::get_artist_artwork`].
@@ -512,6 +545,9 @@ impl App {
             playlists: vec![],
             recent_artists: vec![],
             new_music: vec![],
+            random_mix_available: None,
+            random_mix_active: None,
+            dstm_providers: vec![],
             artist_artwork: HashMap::new(),
             folder_artwork: HashMap::new(),
             radio_items: vec![],
@@ -649,6 +685,8 @@ pub enum AppMsg {
     FavItemsLoaded(Vec<RadioItem>),
     FolderItemsLoaded(Vec<FolderItem>),
     PlaylistsLoaded(Vec<Playlist>),
+    RandomMixStateLoaded(bool, Option<RandomMixKind>), // plugin available, active mix
+    DstmProvidersLoaded(Vec<DstmProvider>),
     ArtworkDecoded {
         img: image::DynamicImage,
         art_normal: image::DynamicImage, // with_rounded_corners pre-applied

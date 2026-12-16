@@ -218,6 +218,56 @@ impl RadioItem {
     }
 }
 
+/// The flavours of the Random Mix (RandomPlay) plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RandomMixKind {
+    Tracks,
+    Albums,
+    Artists,
+    Years,
+}
+
+impl RandomMixKind {
+    /// The mode argument of the `randomplay <mode>` CLI command.
+    pub fn cli_mode(self) -> &'static str {
+        match self {
+            RandomMixKind::Tracks => "tracks",
+            RandomMixKind::Albums => "albums",
+            RandomMixKind::Artists => "contributors",
+            RandomMixKind::Years => "year",
+        }
+    }
+
+    /// Parse the mix type the server reports (`track`, `albums`, `contributor`, ...).
+    pub fn from_mode(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().trim_end_matches('s') {
+            "track" => Some(RandomMixKind::Tracks),
+            "album" => Some(RandomMixKind::Albums),
+            "contributor" | "artist" => Some(RandomMixKind::Artists),
+            "year" => Some(RandomMixKind::Years),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RandomMixKind::Tracks => "Random Songs",
+            RandomMixKind::Albums => "Random Albums",
+            RandomMixKind::Artists => "Random Artists",
+            RandomMixKind::Years => "Random Years",
+        }
+    }
+}
+
+/// One "Don't Stop The Music" choice. `value` is sent back verbatim to
+/// `playerpref plugin.dontstopthemusic:provider` (it is `0` for "Disabled").
+#[derive(Debug, Clone, PartialEq)]
+pub struct DstmProvider {
+    pub label: String,
+    pub value: Value,
+    pub selected: bool,
+}
+
 pub struct LmsClient {
     client: Client,
     base_url: RwLock<String>,
@@ -590,6 +640,54 @@ impl LmsClient {
         self.control(
             player_id,
             &[json!("playlist"), json!("repeat"), json!(value)],
+        )
+        .await
+    }
+
+    // ---- Random Mix (RandomPlay plugin) ----
+
+    /// Whether the server has the Random Mix plugin enabled, and which mix (if any) is running
+    /// on `player_id` (normalized to `RandomMixKind`). Not-enabled → `(false, None)`.
+    pub async fn random_mix_state(&self, player_id: &str) -> Result<(bool, Option<RandomMixKind>)> {
+        let can = self.rpc("", &[json!("can"), json!("randomplay"), json!("?")]).await?;
+        if !json_truthy(&can["_can"]) {
+            return Ok((false, None));
+        }
+        let res = self.rpc(player_id, &[json!("randomplayisactive")]).await?;
+        let active = match &res["_randomplayisactive"] {
+            Value::String(s) => RandomMixKind::from_mode(s),
+            _ => None,
+        };
+        Ok((true, active))
+    }
+
+    pub async fn start_random_mix(&self, player_id: &str, kind: RandomMixKind) -> Result<()> {
+        self.control(player_id, &[json!("randomplay"), json!(kind.cli_mode())]).await
+    }
+
+    pub async fn stop_random_mix(&self, player_id: &str) -> Result<()> {
+        self.control(player_id, &[json!("randomplay"), json!("disable")]).await
+    }
+
+    // ---- Don't Stop The Music ----
+
+    /// The server's list of "Don't Stop The Music" providers for `player_id` (first entry is
+    /// "Disabled"), with the currently selected one flagged. Empty when the plugin is missing.
+    pub async fn dstm_providers(&self, player_id: &str) -> Result<Vec<DstmProvider>> {
+        let can = self
+            .rpc("", &[json!("can"), json!("dontstopthemusicsetting"), json!("?")])
+            .await?;
+        if !json_truthy(&can["_can"]) {
+            return Ok(vec![]);
+        }
+        let res = self.rpc(player_id, &[json!("dontstopthemusicsetting")]).await?;
+        Ok(parse_dstm_providers(&res))
+    }
+
+    pub async fn set_dstm_provider(&self, player_id: &str, value: &Value) -> Result<()> {
+        self.control(
+            player_id,
+            &[json!("playerpref"), json!("plugin.dontstopthemusic:provider"), value.clone()],
         )
         .await
     }
@@ -1226,6 +1324,31 @@ fn resolve_image_url(v: &Value, base: &str) -> Option<String> {
     }
 }
 
+/// Loose JSON truthiness for LMS flags, which arrive as `1`, `"1"` or `true`.
+fn json_truthy(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false) || as_u64_loose(v).is_some_and(|n| n != 0)
+}
+
+/// Parse a `dontstopthemusicsetting` response into providers.
+fn parse_dstm_providers(result: &Value) -> Vec<DstmProvider> {
+    result["item_loop"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|it| {
+                    let value = it["actions"]["do"]["cmd"].get(2)?.clone();
+                    Some(DstmProvider {
+                        label: it["text"].as_str().unwrap_or_default().to_string(),
+                        value,
+                        selected: json_truthy(&it["radio"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1323,5 +1446,33 @@ mod tests {
         assert_eq!(a.cover_url(BASE), "http://lms:9000/music/abc/cover.jpg");
         let b: Album = serde_json::from_value(json!({"id": 5, "album": "A"})).unwrap();
         assert_eq!(b.cover_url(BASE), "http://lms:9000/music/5/cover.jpg");
+    }
+
+    #[test]
+    fn random_mix_modes_roundtrip() {
+        use RandomMixKind::*;
+        for k in [Tracks, Albums, Artists, Years] {
+            assert_eq!(RandomMixKind::from_mode(k.cli_mode()), Some(k));
+        }
+        assert_eq!(RandomMixKind::from_mode("track"), Some(RandomMixKind::Tracks));
+        assert_eq!(RandomMixKind::from_mode("contributor"), Some(RandomMixKind::Artists));
+        assert_eq!(RandomMixKind::from_mode("0"), None);
+    }
+
+    #[test]
+    fn dstm_providers_parse() {
+        let r = json!({"item_loop": [
+            {"text": "Disabled", "radio": 0,
+             "actions": {"do": {"cmd": ["playerpref", "plugin.dontstopthemusic:provider", 0]}}},
+            {"text": "Spotify", "radio": 1,
+             "actions": {"do": {"cmd": ["playerpref", "plugin.dontstopthemusic:provider", "SPOTTY"]}}},
+            {"text": "broken"}
+        ]});
+        let p = parse_dstm_providers(&r);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].value, json!(0));
+        assert!(!p[0].selected);
+        assert_eq!(p[1].value, json!("SPOTTY"));
+        assert!(p[1].selected);
     }
 }

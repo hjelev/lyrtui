@@ -1,5 +1,5 @@
 use crate::api::FolderItemType;
-use crate::app::{App, LibraryView, MainView, MyMusicEntry, SearchResultItem};
+use crate::app::{App, LibraryView, MainView, MyMusicEntry, RandomMixEntry, SearchResultItem};
 use ratatui::widgets::ListState;
 
 /// Extracts a string id from an `Option<&Value>`, falling back to an empty string for `None`/`Null`.
@@ -163,7 +163,12 @@ pub fn compute_parent_labels(app: &App) -> (Option<String>, Option<String>) {
 pub fn uses_two_row_layout(view: &MainView) -> bool {
     !matches!(
         view,
-        MainView::Players | MainView::Help | MainView::MyMusic | MainView::AppSearch { .. }
+        MainView::Players
+            | MainView::Help
+            | MainView::MyMusic
+            | MainView::RandomMix
+            | MainView::DontStopTheMusic
+            | MainView::AppSearch { .. }
     )
 }
 
@@ -295,6 +300,8 @@ pub fn main_list_len(app: &App) -> usize {
     }
     match &app.main_view {
         MainView::MyMusic => MyMusicEntry::ALL.len(),
+        MainView::RandomMix => RandomMixEntry::ALL.len(),
+        MainView::DontStopTheMusic => app.dstm_providers.len(),
         MainView::Library(
             LibraryView::Artists | LibraryView::AlbumArtists | LibraryView::RecentlyPlayedArtists,
         ) => app.view_artists().map_or(0, <[_]>::len),
@@ -356,7 +363,7 @@ mod tests {
     fn main_list_len_follows_view_and_full_art_mode() {
         let mut app = App::new(None);
         app.main_view = MainView::MyMusic;
-        assert_eq!(main_list_len(&app), 8);
+        assert_eq!(main_list_len(&app), 9);
         app.main_view = MainView::Help;
         assert_eq!(main_list_len(&app), 0);
         app.queue = vec![serde_json::from_value(json!({"title": "t"})).unwrap()];

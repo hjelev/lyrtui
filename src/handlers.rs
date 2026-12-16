@@ -9,7 +9,7 @@ use ratatui::widgets::ListState;
 use crate::api::{FolderItemType, LmsClient, PlaySource};
 use crate::app::{
     App, AppMsg, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
-    MainView, MyMusicEntry, RadioNav, SearchResultItem, SearchScope, SidebarItem, SyncModal,
+    MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, SyncModal,
 };
 use crate::discovery;
 use crate::events::Action;
@@ -1547,6 +1547,18 @@ fn navigate_back(app: &mut App) {
                 app.focus_sidebar = true;
                 app.players_focus_global = false;
             }
+            MainView::RandomMix => {
+                app.main_view = MainView::MyMusic;
+                app.main_selected =
+                    MyMusicEntry::ALL.iter().position(|e| *e == MyMusicEntry::RandomMix).unwrap_or(0);
+            }
+            MainView::DontStopTheMusic => {
+                app.main_view = MainView::RandomMix;
+                app.main_selected = RandomMixEntry::ALL
+                    .iter()
+                    .position(|e| *e == RandomMixEntry::DontStopTheMusic)
+                    .unwrap_or(0);
+            }
             MainView::Radio => {
                 if let Some(prev) = app.radio_nav_stack.pop() {
                     app.radio_items = prev.items;
@@ -2410,7 +2422,79 @@ fn select_my_music(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<App
             app.is_loading = true;
             background::load_folder_items(None, client.clone(), tx.clone());
         }
+        MyMusicEntry::RandomMix => {
+            app.main_view = MainView::RandomMix;
+            app.main_selected = 0;
+            refresh_random_mix(app, client, tx);
+        }
     }
+}
+
+/// Re-query the Random Mix state and Don't Stop The Music providers for the active player.
+fn refresh_random_mix(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    if let Some(pid) = app.active_pid() {
+        background::load_random_mix_state(pid.clone(), client.clone(), tx.clone());
+        background::load_dstm_providers(pid, client.clone(), tx.clone());
+    }
+}
+
+/// Enter on a Random Mix menu row: start/stop a mix, or open the Don't Stop The Music picker.
+fn select_random_mix(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    let Some(&entry) = RandomMixEntry::ALL.get(app.main_selected) else {
+        return;
+    };
+    let Some(pid) = app.active_pid() else {
+        background::set_timed_status(app, "No active player".to_string(), tx);
+        return;
+    };
+    match entry {
+        RandomMixEntry::Start(_) | RandomMixEntry::Stop
+            if app.random_mix_available == Some(false) =>
+        {
+            background::set_timed_status(
+                app,
+                "Random Mix plugin is not enabled on the server".to_string(),
+                tx,
+            );
+        }
+        RandomMixEntry::Start(kind) => {
+            app.random_mix_active = Some(kind);
+            background::random_mix_action(pid, Some(kind), client.clone(), tx.clone());
+        }
+        RandomMixEntry::Stop => {
+            app.random_mix_active = None;
+            background::random_mix_action(pid, None, client.clone(), tx.clone());
+        }
+        RandomMixEntry::DontStopTheMusic => {
+            if app.dstm_providers.is_empty() {
+                background::load_dstm_providers(pid, client.clone(), tx.clone());
+                background::set_timed_status(
+                    app,
+                    "Don't Stop The Music is not available on the server".to_string(),
+                    tx,
+                );
+                return;
+            }
+            app.main_selected = app.dstm_providers.iter().position(|p| p.selected).unwrap_or(0);
+            app.main_view = MainView::DontStopTheMusic;
+        }
+    }
+}
+
+/// Enter in the Don't Stop The Music picker: make the highlighted provider the active one.
+fn select_dstm_provider(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    let Some(provider) = app.dstm_providers.get(app.main_selected).cloned() else {
+        return;
+    };
+    let Some(pid) = app.active_pid() else {
+        background::set_timed_status(app, "No active player".to_string(), tx);
+        return;
+    };
+    // Optimistic: move the marker now; the reload after the server call confirms it.
+    for (i, p) in app.dstm_providers.iter_mut().enumerate() {
+        p.selected = i == app.main_selected;
+    }
+    background::set_dstm_provider(pid, provider, client.clone(), tx.clone());
 }
 
 /// Enter in the Folders view: descend into a sub-folder, or play a track/playlist file.
@@ -2538,6 +2622,8 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
 pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     match app.main_view.clone() {
         MainView::MyMusic => select_my_music(app, client, tx),
+        MainView::RandomMix => select_random_mix(app, client, tx),
+        MainView::DontStopTheMusic => select_dstm_provider(app, client, tx),
         // Every artist list drills into the same Albums view; they differ only in source vec.
         MainView::Library(
             view @ (LibraryView::Artists

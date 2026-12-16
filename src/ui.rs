@@ -1,6 +1,6 @@
-use crate::api::{FolderItemType, NowPlaying, Track};
+use crate::api::{FolderItemType, NowPlaying, RandomMixKind, Track};
 use crate::app::{
-    App, ConfigModal, ConnectionState, IMAGE_PROTOCOLS, LibraryView, MainView, MyMusicEntry,
+    App, ConfigModal, ConnectionState, IMAGE_PROTOCOLS, LibraryView, MainView, MyMusicEntry, RandomMixEntry,
     SearchResultItem, SearchScope, SidebarItem, SyncModal,
 };
 use ratatui::{
@@ -836,6 +836,8 @@ fn draw_main(
     };
     match &app.main_view {
         MainView::MyMusic => draw_my_music(f, app, area, state),
+        MainView::RandomMix => draw_random_mix(f, app, area, state),
+        MainView::DontStopTheMusic => draw_dstm_picker(f, app, area, state),
         MainView::Library(lib) => draw_library(f, app, area, lib, state, thumbnails, base),
         MainView::Queue => draw_queue(f, app, area, state, thumbnails),
         MainView::Players => draw_players(f, app, area, state),
@@ -865,63 +867,152 @@ fn my_music_entry_display(
         MyMusicEntry::Tracks => ("\u{F025}", "Tracks", "all tracks"), // nf-fa-headphones
         MyMusicEntry::Playlists => ("\u{F0C9}", "Playlists", "saved playlists"), // nf-fa-list
         MyMusicEntry::Folders => ("\u{F07B}", "Folders", "browse by folder"), // nf-fa-folder
+        MyMusicEntry::RandomMix => {
+            ("\u{F049D}", "Random Mix", "random songs, albums, artists & Don't Stop The Music") // nf-md-shuffle_variant
+        }
     };
     let icon = if nerd { nerd_icon } else { "▸" };
     (icon, label, sub)
 }
 
+/// One row of a static menu view (My Music, Random Mix, Don't Stop The Music).
+struct MenuRow {
+    icon: &'static str,
+    label: String,
+    /// Dimmed description after the label; omitted when empty.
+    sub: String,
+    /// Mark the row as the active choice (running mix, chosen provider).
+    active: bool,
+}
+
 fn draw_my_music(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
+    let rows: Vec<MenuRow> = MyMusicEntry::ALL
+        .iter()
+        .map(|&entry| {
+            let (icon, label, sub) = my_music_entry_display(entry, app.use_nerd_icons);
+            MenuRow { icon, label: label.to_string(), sub: sub.to_string(), active: false }
+        })
+        .collect();
+    draw_menu_list(f, app, area, state, " My Music ", &rows);
+}
+
+/// Display row for a Random Mix menu entry, reflecting plugin availability and live state.
+fn random_mix_row(entry: RandomMixEntry, app: &App) -> MenuRow {
+    let nerd = app.use_nerd_icons;
+    let unavailable = app.random_mix_available == Some(false);
+    let (nerd_icon, label, sub, active) = match entry {
+        RandomMixEntry::Start(kind) => {
+            let (icon, sub) = match kind {
+                RandomMixKind::Tracks => ("\u{F001}", "endless random songs"), // nf-fa-music
+                RandomMixKind::Albums => ("\u{EDE9}", "whole albums at random"), // nf-cod-disc
+                RandomMixKind::Artists => ("\u{F0C0}", "random artists, a few songs each"), // nf-fa-users
+                RandomMixKind::Years => ("\u{F073}", "songs from a random year"), // nf-fa-calendar
+            };
+            let sub = if unavailable { "Random Mix plugin not enabled on server" } else { sub };
+            (icon, kind.label().to_string(), sub.to_string(), app.random_mix_active == Some(kind))
+        }
+        RandomMixEntry::Stop => {
+            let sub = match app.random_mix_active {
+                Some(kind) => format!("now running: {}", kind.label()),
+                None => "no mix running".to_string(),
+            };
+            ("\u{F04D}", "Stop Random Mix".to_string(), sub, false) // nf-fa-stop
+        }
+        RandomMixEntry::DontStopTheMusic => {
+            let sub = match app.dstm_providers.iter().find(|p| p.selected) {
+                Some(p) => p.label.clone(),
+                None if app.dstm_providers.is_empty() => "not available".to_string(),
+                None => "Disabled".to_string(),
+            };
+            let enabled = app
+                .dstm_providers
+                .iter()
+                .any(|p| p.selected && p.value != serde_json::json!(0));
+            ("\u{F0456}", "Don't Stop The Music".to_string(), sub, enabled) // nf-md-repeat
+        }
+    };
+    MenuRow { icon: if nerd { nerd_icon } else { "▸" }, label, sub, active }
+}
+
+fn draw_random_mix(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
+    let rows: Vec<MenuRow> =
+        RandomMixEntry::ALL.iter().map(|&e| random_mix_row(e, app)).collect();
+    draw_menu_list(f, app, area, state, " My Music › Random Mix ", &rows);
+}
+
+fn draw_dstm_picker(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
+    let icon = if app.use_nerd_icons { "\u{F0456}" } else { "▸" };
+    let rows: Vec<MenuRow> = app
+        .dstm_providers
+        .iter()
+        .map(|p| MenuRow {
+            icon,
+            label: strip_wide_chars(&p.label),
+            sub: String::new(),
+            active: p.selected,
+        })
+        .collect();
+    draw_menu_list(f, app, area, state, " Random Mix › Don't Stop The Music ", &rows);
+}
+
+/// Render a bordered single-line menu with the pill-highlighted selection, an optional
+/// active marker, and a scrollbar when the rows overflow.
+fn draw_menu_list(
+    f: &mut Frame,
+    app: &App,
+    area: Rect,
+    state: &mut ListState,
+    title: &str,
+    rows: &[MenuRow],
+) {
     let focused = !app.focus_sidebar;
     let mid = mid_accent_color(app.effective_accent());
     let border_style = border_style_for_focus(focused, app.effective_accent());
+    let accent_fg = focus_border_color(app.effective_accent());
 
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border_style)
-        .title_style(Style::default().fg(focus_border_color(app.effective_accent())))
-        .title(" My Music ");
+        .title_style(Style::default().fg(accent_fg))
+        .title(title.to_string());
 
     let (pill_bg, pill_fg) = pill_colors(focused);
+    let marker = |bg: Option<Color>| {
+        let style = Style::default().fg(Color::Green).add_modifier(Modifier::BOLD);
+        Span::styled(" ●", bg.map_or(style, |b| style.bg(b)))
+    };
 
-    let items: Vec<ListItem> = MyMusicEntry::ALL
+    let items: Vec<ListItem> = rows
         .iter()
         .enumerate()
-        .map(|(i, &entry)| {
-            let (icon, label, sub) = my_music_entry_display(entry, app.use_nerd_icons);
+        .map(|(i, row)| {
+            let sub = if row.sub.is_empty() { String::new() } else { format!("  — {}", row.sub) };
             if i == app.main_selected {
-                ListItem::new(Line::from(vec![
+                let mut spans = vec![
                     pill_endcap_left(pill_bg, app.use_nerd_icons),
+                    Span::styled(format!(" {}  ", row.icon), Style::default().fg(accent_fg).bg(pill_bg)),
                     Span::styled(
-                        format!(" {}  ", icon),
-                        Style::default()
-                            .fg(focus_border_color(app.effective_accent()))
-                            .bg(pill_bg),
+                        row.label.clone(),
+                        Style::default().fg(pill_fg).add_modifier(Modifier::BOLD).bg(pill_bg),
                     ),
-                    Span::styled(
-                        label.to_string(),
-                        Style::default()
-                            .fg(pill_fg)
-                            .add_modifier(Modifier::BOLD)
-                            .bg(pill_bg),
-                    ),
-                    Span::styled(
-                        format!("  — {} ", sub),
-                        Style::default()
-                            .fg(focus_border_color(app.effective_accent()))
-                            .bg(pill_bg),
-                    ),
-                    pill_endcap_right(pill_bg, app.use_nerd_icons),
-                ]))
+                ];
+                if row.active {
+                    spans.push(marker(Some(pill_bg)));
+                }
+                spans.push(Span::styled(format!("{} ", sub), Style::default().fg(accent_fg).bg(pill_bg)));
+                spans.push(pill_endcap_right(pill_bg, app.use_nerd_icons));
+                ListItem::new(Line::from(spans))
             } else {
-                ListItem::new(Line::from(vec![
-                    Span::styled(
-                        format!("  {}  ", icon),
-                        Style::default().fg(focus_border_color(app.effective_accent())),
-                    ),
-                    Span::raw(label.to_string()),
-                    Span::styled(format!("  — {}", sub), Style::default().fg(mid)),
-                ]))
+                let mut spans = vec![
+                    Span::styled(format!("  {}  ", row.icon), Style::default().fg(accent_fg)),
+                    Span::raw(row.label.clone()),
+                ];
+                if row.active {
+                    spans.push(marker(None));
+                }
+                spans.push(Span::styled(sub, Style::default().fg(mid)));
+                ListItem::new(Line::from(spans))
             }
         })
         .collect();
@@ -938,7 +1029,7 @@ fn draw_my_music(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
     // Vertical scrollbar when the entries don't fit (short terminals). The List widget
     // manages its own offset during render to keep the selection visible, so read it back
     // afterwards and draw the scrollbar on the right border column, matching the browse views.
-    let total = MyMusicEntry::ALL.len();
+    let total = rows.len();
     let visible = area.height.saturating_sub(2) as usize;
     if total > visible {
         let scroll_area = Rect::new(

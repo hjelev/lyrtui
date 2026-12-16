@@ -8,9 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Random Mix menu under My Music: start/stop Random Songs, Albums, Artists or Years mixes, with the running mix marked
+- Don't Stop The Music picker: choose or disable the player's "keep playing" provider from the TUI
 - Clear "Authentication failed" message when the server rejects your username/password, instead of a generic "Disconnected"
 - CI workflow running clippy, tests and a release build on pushes and pull requests
 - Unit tests for the config, local filter, helpers and API response parsing
+- Windows executable now has an embedded application icon and version info
 
 ### Changed
 - Playing or adding a radio/app folder now starts playback after the first item instead of waiting for the whole list to be queued
