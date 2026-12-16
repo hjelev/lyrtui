@@ -171,13 +171,43 @@ pub struct RadioItem {
     pub is_audio: bool,
 }
 
+/// Where a browse item's audio comes from: a stream URL (`playlist <action> <url>`), or an
+/// XMLBrowser item addressed by command + hierarchical id (`<cmd> playlist <action> item_id:<id>`)
+/// for audio the server exposes without a URL, e.g. podcast episodes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaySource {
+    Url(String),
+    Item { cmd: String, id: String },
+}
+
 impl RadioItem {
+    /// The queueable source of this item: its URL when present, else its XMLBrowser id for
+    /// URL-less audio leaves. `None` for folders and other non-audio entries.
+    pub fn play_source(&self) -> Option<PlaySource> {
+        if let Some(url) = &self.url {
+            return Some(PlaySource::Url(url.clone()));
+        }
+        if self.plays_by_id() {
+            return Some(PlaySource::Item {
+                cmd: self.cmd.clone()?,
+                id: self.item_id.clone()?,
+            });
+        }
+        None
+    }
+
     /// An item is playable when it carries a stream URL and is identified as audio content.
     /// "link" type items may carry browse URLs (not streams), so we require isaudio:1 or
     /// an explicit "audio"/"playlist" type to distinguish streams from browse links.
     pub fn is_playable(&self) -> bool {
-        self.url.is_some()
-            && (self.is_audio || matches!(self.item_type.as_str(), "audio" | "playlist"))
+        (self.url.is_some()
+            && (self.is_audio || matches!(self.item_type.as_str(), "audio" | "playlist")))
+            || self.plays_by_id()
+    }
+    /// Audio leaf with no stream URL (e.g. podcast episodes, whose audio lives in an RSS
+    /// enclosure the CLI never exposes): played via `<cmd> playlist play item_id:<id>`.
+    pub fn plays_by_id(&self) -> bool {
+        self.url.is_none() && self.is_audio && !self.has_items && self.item_id.is_some()
     }
     /// An item is navigable when it has sub-items AND is not a direct audio leaf.
     /// Spotty (and similar plugins) set hasitems:1 on tracks but also set isaudio:1 and
@@ -671,6 +701,28 @@ impl LmsClient {
         Ok(())
     }
 
+    /// Run a `playlist` action ("play", "add" or "insert") on a browse item's source.
+    /// `title` labels URL entries in the queue; XMLBrowser items carry their own metadata.
+    pub async fn playlist_source(
+        &self,
+        player_id: &str,
+        action: &str,
+        src: &PlaySource,
+        title: &str,
+    ) -> Result<()> {
+        let params = match src {
+            PlaySource::Url(url) => vec![json!("playlist"), json!(action), json!(url), json!(title)],
+            PlaySource::Item { cmd, id } => vec![
+                json!(cmd),
+                json!("playlist"),
+                json!(action),
+                json!(format!("item_id:{}", id)),
+            ],
+        };
+        self.rpc(player_id, &params).await?;
+        Ok(())
+    }
+
     pub async fn add_track_to_queue(&self, player_id: &str, track_id: &str) -> Result<()> {
         self.playlistcontrol(player_id, "add", "track_id", track_id)
             .await
@@ -724,20 +776,6 @@ impl LmsClient {
         for _ in (idx + 1)..total {
             self.delete_queue_item(player_id, idx + 1).await?;
         }
-        Ok(())
-    }
-
-    pub async fn add_url_with_title_to_queue(
-        &self,
-        player_id: &str,
-        url: &str,
-        title: &str,
-    ) -> Result<()> {
-        self.rpc(
-            player_id,
-            &[json!("playlist"), json!("add"), json!(url), json!(title)],
-        )
-        .await?;
         Ok(())
     }
 
@@ -824,20 +862,6 @@ impl LmsClient {
     pub async fn insert_track_next(&self, player_id: &str, track_id: &str) -> Result<()> {
         self.playlistcontrol(player_id, "insert", "track_id", track_id)
             .await
-    }
-
-    pub async fn insert_url_next_with_title(
-        &self,
-        player_id: &str,
-        url: &str,
-        title: &str,
-    ) -> Result<()> {
-        self.rpc(
-            player_id,
-            &[json!("playlist"), json!("insert"), json!(url), json!(title)],
-        )
-        .await?;
-        Ok(())
     }
 
     pub async fn add_to_favorites(&self, player_id: &str, url: &str, title: &str) -> Result<()> {
@@ -1085,18 +1109,32 @@ impl LmsClient {
 /// Build a `RadioItem` from a browse/search result JSON object.
 /// `default_cmd` is used as the fallback when the server doesn't include a `cmd` field.
 fn parse_browse_item(v: &Value, base: &str, default_cmd: &str) -> RadioItem {
+    // XMLBrowser only emits `name` when the item has one; RSS-derived items (podcast
+    // episodes) carry just a `title`.
+    let name = [&v["name"], &v["title"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    let url = v["url"].as_str().map(String::from);
+    let is_audio = v["isaudio"].as_u64().unwrap_or(0) > 0;
+    // An untyped audio item without a URL (podcast episode backed by an enclosure) gets
+    // hasitems:1 from XMLBrowser's "type is not text/audio" rule, but it's a playable leaf.
+    let untyped_audio_leaf = v["type"].is_null() && is_audio && url.is_none();
     RadioItem {
-        name: v["name"].as_str().unwrap_or("").to_string(),
-        item_type: v["type"].as_str().unwrap_or("link").to_string(),
-        url: v["url"].as_str().map(String::from),
+        name,
+        item_type: if untyped_audio_leaf { "audio" } else { v["type"].as_str().unwrap_or("link") }
+            .to_string(),
+        url,
         cmd: v["cmd"]
             .as_str()
             .map(String::from)
             .or_else(|| Some(default_cmd.to_string())),
         item_id: crate::utils::json_id_to_opt_string(&v["id"]),
         artwork_url: resolve_image_url(v, base),
-        has_items: v["hasitems"].as_u64().unwrap_or(0) > 0,
-        is_audio: v["isaudio"].as_u64().unwrap_or(0) > 0,
+        has_items: !untyped_audio_leaf && v["hasitems"].as_u64().unwrap_or(0) > 0,
+        is_audio,
     }
 }
 
@@ -1206,6 +1244,30 @@ mod tests {
         assert_eq!(item.item_id.as_deref(), Some("7"));
         assert_eq!(item.artwork_url.as_deref(), Some("http://lms:9000/imageproxy/x.png"));
         assert!(item.is_audio && !item.has_items);
+
+        // Podcast episode: title only, audio via enclosure (no url), hasitems forced to 1.
+        let ep = parse_browse_item(
+            &json!({"id": "abc.3", "title": "Episode 1", "isaudio": 1, "hasitems": 1}),
+            BASE,
+            "podcasts",
+        );
+        assert_eq!(ep.name, "Episode 1");
+        assert_eq!(ep.item_type, "audio");
+        assert!(!ep.has_items && ep.is_playable() && ep.plays_by_id() && !ep.is_navigable());
+        assert_eq!(
+            ep.play_source(),
+            Some(PlaySource::Item { cmd: "podcasts".into(), id: "abc.3".into() })
+        );
+        assert_eq!(item.play_source(), Some(PlaySource::Url("http://s/1".into())));
+
+        // Resumable episode: typed "link" with a sub-menu — stays navigable.
+        let resumable = parse_browse_item(
+            &json!({"id": "abc.4", "title": "Ep 2", "type": "link", "isaudio": 1, "hasitems": 1}),
+            BASE,
+            "podcasts",
+        );
+        assert!(resumable.is_navigable() && !resumable.plays_by_id());
+        assert_eq!(resumable.play_source(), None);
 
         let bare = parse_browse_item(&json!({}), BASE, "apps");
         assert_eq!(bare.item_type, "link");

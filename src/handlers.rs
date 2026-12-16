@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKin
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
-use crate::api::{FolderItemType, LmsClient};
+use crate::api::{FolderItemType, LmsClient, PlaySource};
 use crate::app::{
     App, AppMsg, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
     MainView, MyMusicEntry, RadioNav, SearchResultItem, SearchScope, SidebarItem, SyncModal,
@@ -1213,41 +1213,41 @@ async fn handle_insert_next(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::S
         }
         MainView::Radio => {
             if let Some(item) = app.radio_items.get(app.main_selected).cloned()
-                && let Some(url) = item.url
+                && let Some(src) = item.play_source()
             {
                 let name = item.name.clone();
                 spawn_status(client, tx, next_msg(&name), move |c| async move {
-                    c.insert_url_next_with_title(&pid, &url, &name).await
+                    c.playlist_source(&pid, "insert", &src, &name).await
                 });
             }
         }
         MainView::Apps => {
             if let Some(item) = app.app_items.get(app.main_selected).cloned()
-                && let Some(url) = item.url
+                && let Some(src) = item.play_source()
             {
                 let name = item.name.clone();
                 spawn_status(client, tx, next_msg(&name), move |c| async move {
-                    c.insert_url_next_with_title(&pid, &url, &name).await
+                    c.playlist_source(&pid, "insert", &src, &name).await
                 });
             }
         }
         MainView::AppSearch { .. } => {
             if let Some(item) = app.app_search_results.get(app.main_selected).cloned()
-                && let Some(url) = item.url
+                && let Some(src) = item.play_source()
             {
                 let name = item.name.clone();
                 spawn_status(client, tx, next_msg(&name), move |c| async move {
-                    c.insert_url_next_with_title(&pid, &url, &name).await
+                    c.playlist_source(&pid, "insert", &src, &name).await
                 });
             }
         }
         MainView::Favourites => {
             if let Some(item) = app.fav_items.get(app.main_selected).cloned()
-                && let Some(url) = item.url
+                && let Some(src) = item.play_source()
             {
                 let name = item.name.clone();
                 spawn_status(client, tx, next_msg(&name), move |c| async move {
-                    c.insert_url_next_with_title(&pid, &url, &name).await
+                    c.playlist_source(&pid, "insert", &src, &name).await
                 });
             }
         }
@@ -2527,12 +2527,9 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
                 app.is_loading = true;
                 background::load_radio_items(pid, cmd, item_id, client.clone(), tx.clone());
             } else if item.is_playable()
-                && let (Some(pid), Some(url)) = (app.active_pid(), item.url)
+                && let Some(pid) = app.active_pid()
             {
-                let name = item.name.clone();
-                spawn_fire(client, move |c| async move {
-                    c.play_url_with_title(&pid, &url, &name).await
-                });
+                play_browse_item(client, pid, item);
             }
         }
     }
@@ -2662,12 +2659,9 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     app.is_loading = true;
                     background::load_radio_items(pid, cmd, item_id, client.clone(), tx.clone());
                 } else if item.is_playable()
-                    && let (Some(pid), Some(url)) = (app.active_pid(), item.url)
+                    && let Some(pid) = app.active_pid()
                 {
-                    let name = item.name.clone();
-                    spawn_fire(client, move |c| async move {
-                        c.play_url_with_title(&pid, &url, &name).await
-                    });
+                    play_browse_item(client, pid, item);
                 }
             }
         }
@@ -2700,12 +2694,9 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     app.is_loading = true;
                     background::load_app_items(pid, cmd, item_id, client.clone(), tx.clone());
                 } else if item.is_playable()
-                    && let (Some(pid), Some(url)) = (app.active_pid(), item.url)
+                    && let Some(pid) = app.active_pid()
                 {
-                    let name = item.name.clone();
-                    spawn_fire(client, move |c| async move {
-                        c.play_url_with_title(&pid, &url, &name).await
-                    });
+                    play_browse_item(client, pid, item);
                 }
             }
         }
@@ -2734,12 +2725,9 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                         tx.clone(),
                     );
                 } else if item.is_playable()
-                    && let (Some(pid), Some(url)) = (app.active_pid(), item.url)
+                    && let Some(pid) = app.active_pid()
                 {
-                    let name = item.name.clone();
-                    spawn_fire(client, move |c| async move {
-                        c.play_url_with_title(&pid, &url, &name).await
-                    });
+                    play_browse_item(client, pid, item);
                 }
             } else {
                 // No item selected, activate input box
@@ -2763,12 +2751,9 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     app.is_loading = true;
                     background::load_fav_items(pid, Some(item_id), client.clone(), tx.clone());
                 } else if item.is_playable()
-                    && let (Some(pid), Some(url)) = (app.active_pid(), item.url)
+                    && let Some(pid) = app.active_pid()
                 {
-                    let name = item.name.clone();
-                    spawn_fire(client, move |c| async move {
-                        c.play_url_with_title(&pid, &url, &name).await
-                    });
+                    play_browse_item(client, pid, item);
                 }
             }
         }
@@ -2777,16 +2762,27 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
     }
 }
 
-fn collect_url_items(items: &[crate::api::RadioItem]) -> Vec<(String, String)> {
+/// Play a radio/app/favourite browse item: by stream URL when the server gave one, else by
+/// its XMLBrowser item id (podcast episodes and other URL-less audio leaves).
+fn play_browse_item(client: &Arc<LmsClient>, pid: String, item: crate::api::RadioItem) {
+    if let Some(src) = item.play_source() {
+        let name = item.name;
+        spawn_fire(client, move |c| async move {
+            c.playlist_source(&pid, "play", &src, &name).await
+        });
+    }
+}
+
+fn collect_url_items(items: &[crate::api::RadioItem]) -> Vec<(String, PlaySource)> {
     items
         .iter()
-        .filter_map(|i| i.url.clone().map(|u| (i.name.clone(), u)))
+        .filter_map(|i| i.play_source().map(|src| (i.name.clone(), src)))
         .collect()
 }
 
 fn spawn_add_url_folder(
     pid: String,
-    items: Vec<(String, String)>,
+    items: Vec<(String, PlaySource)>,
     title: String,
     queue_was_empty: bool,
     client: Arc<LmsClient>,
@@ -2796,9 +2792,9 @@ fn spawn_add_url_folder(
         // LMS has no batch add for URLs, so items go one round-trip each. Start playback right
         // after the first success instead of waiting for the whole list.
         let mut added = 0usize;
-        for (name, url) in &items {
+        for (name, src) in &items {
             if client
-                .add_url_with_title_to_queue(&pid, url, name)
+                .playlist_source(&pid, "add", src, name)
                 .await
                 .is_ok()
             {
@@ -2821,7 +2817,7 @@ fn spawn_add_url_folder(
 
 fn spawn_replace_with_url_folder(
     pid: String,
-    items: Vec<(String, String)>,
+    items: Vec<(String, PlaySource)>,
     title: String,
     client: Arc<LmsClient>,
     tx: mpsc::Sender<AppMsg>,
@@ -2831,8 +2827,8 @@ fn spawn_replace_with_url_folder(
         // music begins immediately; the rest are appended behind it.
         let mut rest = items.iter();
         let mut started = false;
-        for (name, url) in rest.by_ref() {
-            if client.play_url_with_title(&pid, url, name).await.is_ok() {
+        for (name, src) in rest.by_ref() {
+            if client.playlist_source(&pid, "play", src, name).await.is_ok() {
                 started = true;
                 break;
             }
@@ -2840,8 +2836,8 @@ fn spawn_replace_with_url_folder(
         if !started {
             return;
         }
-        for (name, url) in rest {
-            let _ = client.add_url_with_title_to_queue(&pid, url, name).await;
+        for (name, src) in rest {
+            let _ = client.playlist_source(&pid, "add", src, name).await;
         }
         let _ = tx
             .send(AppMsg::StatusMsg(format!("Playing \"{}\" folder", title)))
@@ -2888,7 +2884,7 @@ async fn handle_add_parent_to_queue(
 
 fn spawn_add_url_to_queue(
     pid: String,
-    url: String,
+    src: PlaySource,
     name: String,
     queue_was_empty: bool,
     client: Arc<LmsClient>,
@@ -2896,7 +2892,7 @@ fn spawn_add_url_to_queue(
 ) {
     tokio::spawn(async move {
         if client
-            .add_url_with_title_to_queue(&pid, &url, &name)
+            .playlist_source(&pid, "add", &src, &name)
             .await
             .is_ok()
         {
@@ -2912,7 +2908,7 @@ fn spawn_add_url_to_queue(
 
 fn spawn_replace_with_url(
     pid: String,
-    url: String,
+    src: PlaySource,
     name: String,
     client: Arc<LmsClient>,
     tx: mpsc::Sender<AppMsg>,
@@ -2920,7 +2916,7 @@ fn spawn_replace_with_url(
     tokio::spawn(async move {
         if client.clear_queue(&pid).await.is_ok()
             && client
-                .add_url_with_title_to_queue(&pid, &url, &name)
+                .playlist_source(&pid, "add", &src, &name)
                 .await
                 .is_ok()
         {
@@ -2942,7 +2938,7 @@ enum QueueTarget {
     Playlist { id: String, name: String },
     FolderTrack { id: String, name: String },
     FolderFolder { id: u32, name: String },
-    Url { url: String, name: String },
+    Url { src: PlaySource, name: String },
 }
 
 /// The "parent" container of the current view (the album/folder/url-list being browsed),
@@ -2950,14 +2946,14 @@ enum QueueTarget {
 enum ParentTarget {
     Album { id: String, name: String },
     Folder { id: u32, name: String },
-    UrlFolder { items: Vec<(String, String)>, title: String },
+    UrlFolder { items: Vec<(String, PlaySource)>, title: String },
 }
 
 fn current_queue_target(app: &App) -> Option<QueueTarget> {
     let url_target = |item: Option<&crate::api::RadioItem>| {
         let item = item?;
         Some(QueueTarget::Url {
-            url: item.url.clone()?,
+            src: item.play_source()?,
             name: item.name.clone(),
         })
     };
@@ -3001,7 +2997,7 @@ fn current_queue_target(app: &App) -> Option<QueueTarget> {
                     name,
                 }),
                 FolderItemType::Folder => Some(QueueTarget::FolderFolder { id: item.id, name }),
-                FolderItemType::Playlist => item.url.clone().map(|url| QueueTarget::Url { url, name }),
+                FolderItemType::Playlist => item.url.clone().map(|url| QueueTarget::Url { src: PlaySource::Url(url), name }),
             }
         }
         MainView::Radio => url_target(app.radio_items.get(app.main_selected)),
@@ -3137,8 +3133,8 @@ async fn handle_add_to_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::
             format!("Added folder \"{}\" to queue", name),
             move |c, p| async move { c.add_folder_to_queue(&p, id).await },
         ),
-        QueueTarget::Url { url, name } => {
-            spawn_add_url_to_queue(pid, url, name, queue_was_empty, client.clone(), tx.clone())
+        QueueTarget::Url { src, name } => {
+            spawn_add_url_to_queue(pid, src, name, queue_was_empty, client.clone(), tx.clone())
         }
     }
 }
@@ -3183,8 +3179,8 @@ async fn handle_replace_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc:
             format!("Playing folder \"{}\"", name),
             move |c| async move { c.play_folder(&pid, id).await },
         ),
-        QueueTarget::Url { url, name } => {
-            spawn_replace_with_url(pid, url, name, client.clone(), tx.clone())
+        QueueTarget::Url { src, name } => {
+            spawn_replace_with_url(pid, src, name, client.clone(), tx.clone())
         }
     }
 }

@@ -43,7 +43,7 @@ Browse and search your music library, internet radio, and installed streaming ap
 - **Search** your music library (artists, albums, tracks, playlists) — type a query, press Enter, then drill in or play results directly
 - **Local filter** (`/`) — instantly narrow the list you're already viewing (any library list, the queue, radio, apps, favourites). Type to filter live by title and artist; `Esc` or `Backspace` restores the full list, and changing views clears it automatically. Press `↓` to move from the filter box into the results; press `↑` at the top result to jump back into the filter box
 - Browse and play internet radio via Lyrion's radio services (TuneIn, etc.) with full hierarchical navigation
-- Browse and play installed Lyrion apps (Spotify, Deezer, Bandcamp, etc.) with the same hierarchical navigation — shows a **Loading...** indicator while fetching remote content so navigation never blocks
+- Browse and play installed Lyrion apps (Spotify, Deezer, Bandcamp, Podcasts, etc.) with the same hierarchical navigation — shows a **Loading...** indicator while fetching remote content so navigation never blocks
 - View and jump to items in the playback queue
 - Select and switch between multiple players; toggle player power on/off
 - **Player sync** — click the `⇄` sync button next to any player in the Players view to open a sync modal; check/uncheck other players to join or leave a sync group; confirms or cancels with keyboard or mouse
