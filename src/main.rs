@@ -22,7 +22,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use events::{Action, InputEvent, key_to_action, poll_event};
+use events::{Action, EventReader, InputEvent, is_ctrl_c, key_to_action};
 use ratatui::{
     Terminal,
     backend::{Backend, CrosstermBackend},
@@ -150,7 +150,9 @@ Config file: ~/.config/lyrtui/config.toml
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run(&mut terminal, client, cfg, picker, auto_protocol, poll_event).await;
+    let mut events = EventReader::default();
+    let input = |tick: Duration, wake: &dyn Fn() -> bool| events.poll_event(tick, wake);
+    let result = run(&mut terminal, client, cfg, picker, auto_protocol, input).await;
 
     restore_terminal()?;
     result
@@ -177,7 +179,7 @@ fn install_panic_hook() {
     }));
 }
 
-/// The event loop. Generic over the backend and the input source (`poll_event` in the app) so
+/// The event loop. Generic over the backend and the input source (`EventReader` in the app) so
 /// tests can drive it without a real terminal.
 async fn run<B: Backend>(
     terminal: &mut Terminal<B>,
@@ -484,6 +486,7 @@ where
         let prev_protocol = cfg.image_protocol.clone();
 
         match next_input(TICK_RATE, &|| !rx.is_empty())? {
+            InputEvent::Key(key) if is_ctrl_c(&key) => break,
             InputEvent::Key(key) => {
                 if app.config_modal.is_some() {
                     handlers::handle_config_key(&mut app, key, &mut cfg, &client, &tx);

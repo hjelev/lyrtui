@@ -43,6 +43,28 @@ fn log_event_debug(msg: &str) {
     }
 }
 
+/// Drop further scroll events in the same direction that are already waiting: the OS sends several
+/// per wheel tick. Bounded so a stuck terminal/mouse can't spin this at 100% CPU. Returns the first
+/// other event it comes across, which still has to be handled.
+fn drain_scroll(
+    kind: MouseEventKind,
+    mut next: impl FnMut() -> std::io::Result<Option<Event>>,
+) -> std::io::Result<Option<Event>> {
+    for _ in 0..MAX_SCROLL_DRAIN {
+        match next()? {
+            Some(Event::Mouse(m)) if m.kind == kind => {}
+            other => return Ok(other),
+        }
+    }
+    Ok(None)
+}
+
+/// Reads terminal input. Holds the event that ended a scroll burst until the next call.
+#[derive(Default)]
+pub struct EventReader {
+    pending: Option<Event>,
+}
+
 /// How long to block on input before checking `wake`. Short enough that a server reply shows up
 /// at once, long enough to merge a burst of replies into one redraw and cost no noticeable CPU.
 const WAKE_CHECK: Duration = Duration::from_millis(25);
@@ -68,50 +90,46 @@ fn wait_for_input(
     }
 }
 
-/// Wait up to `tick_rate` for the next input event. Returns `Tick` early once `wake` reports true
-/// (the app has messages to process); pending input always goes first.
-pub fn poll_event(tick_rate: Duration, wake: &dyn Fn() -> bool) -> Result<InputEvent> {
-    // Treat `tick_rate` as a hard budget. Events we drop (key Release, focus change, bracketed
-    // paste, partial/garbled escape sequences, EOF spam) return from `event::read` instantly and
-    // do NOT consume the poll timeout. Returning `Tick` on each one would let a continuous stream
-    // bypass the budget and spin the outer loop at 100% CPU, so instead we keep waiting within the
-    // deadline and bail out as `Disconnected` if the stream floods without bound.
-    let deadline = Instant::now() + tick_rate;
-    let mut dropped: u32 = 0;
-    loop {
-        if !wait_for_input(deadline, wake, event::poll)? {
-            return Ok(InputEvent::Tick);
-        }
-        match event::read()? {
-            // Filter Release events: on Windows, crossterm emits both Press and Release for each
-            // keystroke. Processing Release would cause each key to fire twice (e.g., 'c' opens
-            // the config modal on Press, then immediately closes it on Release).
-            Event::Key(key) if key.kind != crossterm::event::KeyEventKind::Release => {
-                return Ok(InputEvent::Key(key));
-            }
-            Event::Mouse(m) => {
-                if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
-                    // Drain extra same-direction scroll events the OS sends per wheel tick.
-                    // Bounded so a stuck terminal/mouse can't spin this at 100% CPU.
-                    for _ in 0..MAX_SCROLL_DRAIN {
-                        if !event::poll(Duration::ZERO)? {
-                            break;
-                        }
-                        match event::read()? {
-                            Event::Mouse(next) if next.kind == m.kind => {}
-                            _ => break,
-                        }
-                    }
+impl EventReader {
+    /// Wait up to `tick_rate` for the next input event. Returns `Tick` early once `wake` reports true
+    /// (the app has messages to process); pending input always goes first.
+    pub fn poll_event(&mut self, tick_rate: Duration, wake: &dyn Fn() -> bool) -> Result<InputEvent> {
+        // Treat `tick_rate` as a hard budget. Events we drop (key Release, focus change, bracketed
+        // paste, partial/garbled escape sequences, EOF spam) return from `event::read` instantly and
+        // do NOT consume the poll timeout. Returning `Tick` on each one would let a continuous stream
+        // bypass the budget and spin the outer loop at 100% CPU, so instead we keep waiting within the
+        // deadline and bail out as `Disconnected` if the stream floods without bound.
+        let deadline = Instant::now() + tick_rate;
+        let mut dropped: u32 = 0;
+        loop {
+            let event = match self.pending.take() {
+                Some(event) => event,
+                None if wait_for_input(deadline, wake, event::poll)? => event::read()?,
+                None => return Ok(InputEvent::Tick),
+            };
+            match event {
+                // Filter Release events: on Windows, crossterm emits both Press and Release for each
+                // keystroke. Processing Release would cause each key to fire twice (e.g., 'c' opens
+                // the config modal on Press, then immediately closes it on Release).
+                Event::Key(key) if key.kind != crossterm::event::KeyEventKind::Release => {
+                    return Ok(InputEvent::Key(key));
                 }
-                return Ok(InputEvent::Mouse(m));
-            }
-            Event::Resize(_, _) => return Ok(InputEvent::Resize),
-            other => {
-                dropped += 1;
-                log_event_debug(&format!("dropped #{dropped}: {other:?}"));
-                if dropped >= MAX_DROPPED_EVENTS {
-                    log_event_debug("input stream flooded with dropped events; disconnecting");
-                    return Ok(InputEvent::Disconnected);
+                Event::Mouse(m) => {
+                    if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+                        self.pending = drain_scroll(m.kind, || {
+                            Ok(if event::poll(Duration::ZERO)? { Some(event::read()?) } else { None })
+                        })?;
+                    }
+                    return Ok(InputEvent::Mouse(m));
+                }
+                Event::Resize(_, _) => return Ok(InputEvent::Resize),
+                other => {
+                    dropped += 1;
+                    log_event_debug(&format!("dropped #{dropped}: {other:?}"));
+                    if dropped >= MAX_DROPPED_EVENTS {
+                        log_event_debug("input stream flooded with dropped events; disconnecting");
+                        return Ok(InputEvent::Disconnected);
+                    }
                 }
             }
         }
@@ -153,6 +171,11 @@ pub enum Action {
     NavToSidebar(usize),
     OpenLocalFilter,
     None,
+}
+
+/// Ctrl-C quits from anywhere, including text fields and dialogs.
+pub fn is_ctrl_c(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
 }
 
 /// Maps a key event to a context-free `Action`. Note: some keys are intercepted upstream in
@@ -220,6 +243,21 @@ mod tests {
         let start = Instant::now();
         assert!(!wait_for_input(start + Duration::from_millis(80), &|| false, no_input).unwrap());
         assert!(start.elapsed() >= Duration::from_millis(80));
+    }
+
+    // Regression: a key pressed or a resize right after scrolling was thrown away.
+    #[test]
+    fn scrolling_does_not_swallow_the_next_event() {
+        let scroll = |kind| {
+            Event::Mouse(MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE })
+        };
+        let key = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let down = MouseEventKind::ScrollDown;
+        let mut queue = vec![scroll(down), scroll(down), key.clone()].into_iter();
+        assert_eq!(drain_scroll(down, || Ok(queue.next())).unwrap(), Some(key));
+        let up = scroll(MouseEventKind::ScrollUp);
+        let mut queue = vec![up.clone()].into_iter();
+        assert_eq!(drain_scroll(down, || Ok(queue.next())).unwrap(), Some(up));
     }
 
     #[test]

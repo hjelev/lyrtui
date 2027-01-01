@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Track lengths were missing in Music Folder, one unreadable item emptied a whole list, and one Radio Paradise channel without a picture hid the others' pictures
 - Radio, app and favourites lists stopped at 200 entries without saying so; the limit is now 2,000
 - Every track with the same title as the current song was marked as playing in an album
+- A key pressed right after scrolling was ignored. `Ctrl-c` typed a "c" in text fields and did nothing in dialogs; it now quits everywhere
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

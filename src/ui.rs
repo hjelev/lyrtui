@@ -588,7 +588,7 @@ pub fn draw(
                             ("Tab", "scope"),
                             ("Enter", "search"),
                             ("Esc/↓", "results"),
-                            ("q", "quit"),
+                            ("Ctrl-c", "quit"),
                         ],
                         app.effective_accent(),
                         app.use_nerd_icons,
