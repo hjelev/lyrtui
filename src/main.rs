@@ -8,19 +8,26 @@ mod discovery;
 mod events;
 mod filter;
 mod handlers;
+#[cfg(test)]
+mod test_util;
 mod ui;
 mod utils;
 
 use anyhow::Result;
 use api::LmsClient;
-use app::{App, AppMsg, ConfigModal, MainView};
+use app::{App, AppMsg, ConfigModal, LibraryView, MainView};
 use crossterm::{
+    cursor::Show,
     event::{DisableMouseCapture, EnableMouseCapture},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use events::{Action, InputEvent, key_to_action, poll_event};
-use ratatui::{Terminal, backend::CrosstermBackend, widgets::ListState};
+use ratatui::{
+    Terminal,
+    backend::{Backend, CrosstermBackend},
+    widgets::ListState,
+};
 use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
 use std::{
     collections::{HashMap, HashSet},
@@ -118,6 +125,7 @@ Config file: ~/.config/lyrtui/config.toml
 
     let client = Arc::new(LmsClient::new(cfg.base_url(), cfg.credentials()));
 
+    install_panic_hook();
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
@@ -137,26 +145,46 @@ Config file: ~/.config/lyrtui/config.toml
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = run(&mut terminal, client, cfg, picker, auto_protocol).await;
+    let result = run(&mut terminal, client, cfg, picker, auto_protocol, poll_event).await;
 
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    disable_raw_mode()?;
-    terminal.show_cursor()?;
-
+    restore_terminal()?;
     result
 }
 
-async fn run(
-    terminal: &mut ratatui::Terminal<CrosstermBackend<io::Stdout>>,
+/// Undo the terminal setup done in `main`.
+fn restore_terminal() -> io::Result<()> {
+    execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture, Show)?;
+    disable_raw_mode()
+}
+
+/// Give the terminal back before a crash message is printed. Without this a panic leaves the
+/// shell in raw mode, and the message is lost with the alternate screen.
+fn install_panic_hook() {
+    let ui_thread = std::thread::current().id();
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // tokio catches panics in spawned tasks and the app carries on, so only the thread
+        // running the UI may tear it down.
+        if std::thread::current().id() == ui_thread {
+            let _ = restore_terminal();
+        }
+        default_hook(info);
+    }));
+}
+
+/// The event loop. Generic over the backend and the input source (`poll_event` in the app) so
+/// tests can drive it without a real terminal.
+async fn run<B: Backend>(
+    terminal: &mut Terminal<B>,
     client: Arc<LmsClient>,
     cfg: config::Config,
     mut picker: Picker,
     auto_protocol: ratatui_image::picker::ProtocolType,
-) -> Result<()> {
+    mut next_input: impl FnMut(Duration, &dyn Fn() -> bool) -> Result<InputEvent>,
+) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
     let mut cfg = cfg;
     let (tx, mut rx) = mpsc::channel::<AppMsg>(64);
     let (vol_sync_tx, mut vol_sync_rx) = mpsc::channel::<(String, u8)>(32);
@@ -257,23 +285,6 @@ async fn run(
         });
     }
 
-    // Background: library initial load
-    {
-        let c = client.clone();
-        let t = tx.clone();
-        tokio::spawn(async move {
-            if let Ok(artists) = c.get_artists().await {
-                let _ = t.send(AppMsg::ArtistsLoaded(artists)).await;
-            }
-            if let Ok(album_artists) = c.get_album_artists().await {
-                let _ = t.send(AppMsg::AlbumArtistsLoaded(album_artists)).await;
-            }
-            if let Ok(playlists) = c.get_playlists().await {
-                let _ = t.send(AppMsg::PlaylistsLoaded(playlists)).await;
-            }
-        });
-    }
-
     // Background: debounced volume sync — coalesces rapid +/- keypresses into one API call
     {
         let c = client.clone();
@@ -306,27 +317,10 @@ async fn run(
 
     let mut needs_redraw = true;
     loop {
-        if needs_redraw {
-            terminal.draw(|f| {
-                ui::draw(
-                    f,
-                    &app,
-                    album_art.as_mut(),
-                    album_art_full.as_mut(),
-                    &mut sidebar_state,
-                    &mut main_state,
-                    &mut thumbnails,
-                    &cfg.host,
-                    cfg.port,
-                )
-            })?;
-        } // end if needs_redraw
-        needs_redraw = false;
-
-        // Drain all pending messages without blocking
-        let mut had_msgs = false;
+        // Drain all pending messages without blocking. This comes before the draw so that new data
+        // is on screen in the same iteration it arrives.
         while let Ok(msg) = rx.try_recv() {
-            had_msgs = true;
+            needs_redraw = true;
             match msg {
                 AppMsg::ArtworkDecoded { url, img, art_normal, art_full, accent, dimensions } => {
                     // A fetch for a track we have since skipped past: don't show its art.
@@ -417,6 +411,25 @@ async fn run(
             background::spawn_artwork_fetch(url, client.clone(), tx.clone());
         }
 
+        // Only redraw when something changed; prevents Sixel retransmission flicker and Kitty
+        // blank-frame blinks on idle ticks.
+        if needs_redraw {
+            terminal.draw(|f| {
+                ui::draw(
+                    f,
+                    &app,
+                    album_art.as_mut(),
+                    album_art_full.as_mut(),
+                    &mut sidebar_state,
+                    &mut main_state,
+                    &mut thumbnails,
+                    &cfg.host,
+                    cfg.port,
+                )
+            })?;
+        }
+        needs_redraw = false;
+
         let term_h = terminal.size().map(|s| s.height).unwrap_or(24);
 
         // Resolve representative cover art for visible artists/folders. Resolved URLs land in
@@ -469,7 +482,7 @@ async fn run(
 
         let had_overlay = utils::has_overlay(&app);
 
-        match poll_event(TICK_RATE)? {
+        match next_input(TICK_RATE, &|| !rx.is_empty())? {
             InputEvent::Key(key) => {
                 if app.config_modal.is_some() {
                     let prev_protocol = cfg.image_protocol.clone();
@@ -603,13 +616,7 @@ async fn run(
                 }
                 needs_redraw = true;
             }
-            InputEvent::Tick => {
-                // Only redraw on tick if new data arrived; prevents Sixel retransmission
-                // flicker and Kitty blank-frame blinks when nothing has actually changed.
-                if had_msgs {
-                    needs_redraw = true;
-                }
-            }
+            InputEvent::Tick => {}
             InputEvent::Disconnected => break,
         }
 
@@ -638,8 +645,8 @@ async fn run(
         filter::clear_if_view_changed(&mut app);
     }
 
-    if app.active_player != cfg.default_player {
-        cfg.default_player = app.active_player.clone();
+    if app.preferred_player != cfg.default_player {
+        cfg.default_player = app.preferred_player.clone();
         let _ = cfg.save();
     }
 
@@ -661,6 +668,7 @@ async fn handle_msg(
                 app.status_message = None;
             }
             if !was_connected {
+                background::load_library(client.clone(), tx.clone());
                 background::load_app_services(client.clone(), tx.clone());
                 background::load_radio_services(client.clone(), tx.clone());
             }
@@ -668,17 +676,7 @@ async fn handle_msg(
         AppMsg::Disconnected => app.connection = ConnectionState::Disconnected,
         AppMsg::AuthFailed => app.connection = ConnectionState::AuthFailed,
         AppMsg::PlayersLoaded(players) => {
-            let new_pid = if let Some(pid) = app.active_player.clone() {
-                if players.iter().any(|p| p.playerid == pid) {
-                    Some(pid)
-                } else {
-                    players.first().map(|p| p.playerid.clone())
-                }
-            } else {
-                players.first().map(|p| p.playerid.clone())
-            };
-
-            if let Some(pid) = new_pid {
+            if let Some(pid) = app.pick_active_player(&players) {
                 if app.active_player.as_deref() != Some(&pid) || app.now_playing_handle.is_none() {
                     if let Some(h) = app.now_playing_handle.take() {
                         h.abort();
@@ -714,9 +712,22 @@ async fn handle_msg(
                 filter::reapply_if_active(app, &MainView::Queue);
             }
         }
-        AppMsg::ArtistsLoaded(a) => app.artists = a,
-        AppMsg::AlbumArtistsLoaded(a) => app.album_artists = a,
-        AppMsg::PlaylistsLoaded(p) => { app.playlists = p; app.is_loading = false; }
+        // These three also arrive on a reconnect, possibly while their list is being filtered.
+        AppMsg::ArtistsLoaded(a) => {
+            app.artists = a;
+            app.is_loading = false;
+            filter::reapply_if_active(app, &MainView::Library(LibraryView::Artists));
+        }
+        AppMsg::AlbumArtistsLoaded(a) => {
+            app.album_artists = a;
+            app.is_loading = false;
+            filter::reapply_if_active(app, &MainView::Library(LibraryView::AlbumArtists));
+        }
+        AppMsg::PlaylistsLoaded(p) => {
+            app.playlists = p;
+            app.is_loading = false;
+            filter::reapply_if_active(app, &MainView::Library(LibraryView::Playlists));
+        }
         AppMsg::RandomMixStateLoaded(avail, active) => {
             app.random_mix_available = Some(avail);
             app.random_mix_active = active;
@@ -787,8 +798,11 @@ async fn handle_msg(
             if let Some(modal) = app.config_modal.as_mut() {
                 modal.is_scanning = false;
                 modal.discovered_servers = servers;
-                // Move focus to first discovered server (or back to scan button if none found).
-                modal.selected_field = 7;
+                // Move focus to first discovered server (or back to scan button if none found),
+                // unless the user went on to type in a field while the scan was running.
+                if !modal.editing {
+                    modal.selected_field = 7;
+                }
             }
         }
         AppMsg::CurrentServerVersionLoaded(v) => {
@@ -805,5 +819,100 @@ async fn handle_msg(
         | AppMsg::FolderArtworkResolved(..) => {
             // handled inline in the event loop
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use std::cell::Cell;
+
+    fn screen(terminal: &Terminal<TestBackend>) -> String {
+        terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+    }
+
+    // Regression: the loop drew before it read new messages, so every server reply sat unseen for
+    // another full input wait.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_reply_is_drawn_before_waiting_for_input_again() {
+        let lms = test_util::MockLms::start().await;
+        let client = Arc::new(LmsClient::new(lms.url(), None));
+        let cfg = config::Config {
+            host: "127.0.0.1".into(),
+            port: lms.port(),
+            ..Default::default()
+        };
+        let picker = Picker::halfblocks();
+        let protocol = picker.protocol_type();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+
+        // The server answers only once the loop is waiting for input. That wait ends when the
+        // `Connected` message is queued, which is certain once the follow-up `players` request
+        // has gone out. The next wait quits, so the message has to be on screen by then.
+        lms.hold(true);
+        let waits = Cell::new(0);
+        let input = |_: Duration, has_messages: &dyn Fn() -> bool| {
+            waits.set(waits.get() + 1);
+            if waits.get() == 2 {
+                return Ok(InputEvent::Disconnected);
+            }
+            assert!(!has_messages(), "the server was supposed to be silent so far");
+            lms.hold(false);
+            let start = Instant::now();
+            while !lms.calls().iter().any(|c| c[1][0] == "players") {
+                assert!(start.elapsed() < Duration::from_secs(10), "no players request");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(has_messages());
+            Ok(InputEvent::Tick)
+        };
+        run(&mut terminal, client, cfg, picker, protocol, input).await.unwrap();
+
+        let screen = screen(&terminal);
+        assert!(!screen.contains("Reconnecting to Lyrion server"), "stale frame: {screen}");
+        assert!(screen.contains("Navigation"));
+    }
+
+    // Regression: the library was fetched once at launch, so it stayed empty for the whole session
+    // if the server wasn't up yet.
+    #[tokio::test]
+    async fn library_loads_whenever_the_server_becomes_reachable() {
+        let lms = test_util::MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("artists") => serde_json::json!({"artists_loop": [{"id": 1, "artist": "Abba"}]}),
+            _ => serde_json::json!({}),
+        })
+        .await;
+        let client = Arc::new(LmsClient::new(lms.url(), None));
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut app = App::new(None);
+        for _ in 0..2 {
+            app.artists.clear();
+            app.album_artists.clear();
+            handle_msg(&mut app, AppMsg::Disconnected, &client, &tx).await;
+            handle_msg(&mut app, AppMsg::Connected, &client, &tx).await;
+            while app.artists.is_empty() || app.album_artists.is_empty() {
+                let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+                handle_msg(&mut app, msg.expect("library not loaded").unwrap(), &client, &tx).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_library_reload_keeps_an_open_filter() {
+        let client = Arc::new(LmsClient::new("http://127.0.0.1:9/jsonrpc.js".into(), None));
+        let (tx, _rx) = mpsc::channel(64);
+        let artists = |names: &[&str]| -> Vec<api::Artist> {
+            names
+                .iter()
+                .map(|n| serde_json::from_value(serde_json::json!({"id": 1, "artist": n})).unwrap())
+                .collect()
+        };
+        let mut app = App::new(None);
+        app.main_view = MainView::Library(LibraryView::Artists);
+        filter::open(&mut app); // opened before the list arrived
+        handle_msg(&mut app, AppMsg::ArtistsLoaded(artists(&["Abba", "Queen"])), &client, &tx).await;
+        filter::clear(&mut app);
+        assert_eq!(app.artists.len(), 2);
     }
 }

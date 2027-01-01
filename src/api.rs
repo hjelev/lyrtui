@@ -28,7 +28,8 @@ fn check_status(resp: reqwest::Response) -> Result<reqwest::Response> {
 const LIMIT_PLAYERS: u64 = 100;
 const LIMIT_FULL: u64 = 10_000;
 const LIMIT_BROWSE: u64 = 200;
-const LIMIT_QUEUE: u64 = 500;
+/// Queue rows per request; `get_queue` keeps asking until it has them all.
+const QUEUE_PAGE: usize = 500;
 
 // LMS `tags:` strings selecting which fields the server returns for each query.
 const TAG_NOW_PLAYING: &str = "tags:adltuKy";
@@ -380,14 +381,25 @@ impl LmsClient {
         })
     }
 
+    /// The player's whole queue, however long. Positions in the result are server positions, so a
+    /// partial list is never returned: an error on any page fails the call.
     pub async fn get_queue(&self, player_id: &str) -> Result<Vec<Track>> {
-        let mut result = self
-            .rpc(
-                player_id,
-                &[json!("status"), json!(0), json!(LIMIT_QUEUE), json!(TAG_QUEUE)],
-            )
-            .await?;
-        let tracks = take_array(&mut result, "playlist_loop");
+        let mut tracks = vec![];
+        loop {
+            let mut result = self
+                .rpc(
+                    player_id,
+                    &[json!("status"), json!(tracks.len()), json!(QUEUE_PAGE), json!(TAG_QUEUE)],
+                )
+                .await?;
+            let total = as_u64_loose(&result["playlist_tracks"]).unwrap_or(0) as usize;
+            let page = take_array(&mut result, "playlist_loop");
+            let done = page.is_empty();
+            tracks.extend(page);
+            if done || tracks.len() >= total {
+                break;
+            }
+        }
         let base = self.server_base_url();
         Ok(tracks
             .into_iter()
@@ -620,8 +632,10 @@ impl LmsClient {
         Ok((volume, ids))
     }
 
-    pub async fn sync_with(&self, player_id: &str, target_id: &str) -> Result<()> {
-        self.control(player_id, &[json!("sync"), json!(target_id)])
+    /// Add `joining_id` to `player_id`'s sync group (leaving any group it was in). The direction
+    /// matters: LMS reads `A sync B` as "B joins A", so B takes over what A is playing.
+    pub async fn sync_with(&self, player_id: &str, joining_id: &str) -> Result<()> {
+        self.control(player_id, &[json!("sync"), json!(joining_id)])
             .await
     }
 
@@ -1156,7 +1170,11 @@ impl LmsClient {
     pub async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>> {
         let creds = self.credentials.read().unwrap_or_else(|e| e.into_inner()).clone();
         let mut req = self.client.get(url);
-        if let Some((user, pass)) = creds {
+        // Artwork URLs often point at third-party hosts (station logos, podcast covers). The
+        // LMS login must only ever go to the LMS server itself.
+        if let Some((user, pass)) = creds
+            && same_origin(url, &self.server_base_url())
+        {
             req = req.basic_auth(user, Some(pass));
         }
         let bytes = check_status(req.send().await?)?.bytes().await?;
@@ -1208,6 +1226,14 @@ impl LmsClient {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .ok_or_else(|| anyhow::anyhow!("no cover in RP response"))
+    }
+}
+
+/// Whether both URLs share scheme, host and port. `false` when either fails to parse.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
     }
 }
 
@@ -1403,6 +1429,64 @@ mod tests {
         assert_eq!(bare.item_type, "link");
         assert_eq!(bare.item_id, None);
         assert_eq!(bare.artwork_url, None);
+    }
+
+    // Regression: only the first 500 tracks were fetched, so longer queues were cut off and
+    // "Remove songs after this" left everything past the cut behind.
+    #[tokio::test]
+    async fn the_whole_queue_is_fetched() {
+        for total in [0usize, 1, 500, 501, 1200] {
+            let lms = crate::test_util::MockLms::start_with(move |params| {
+                let start = params[1][1].as_u64().unwrap() as usize;
+                let count = params[1][2].as_u64().unwrap() as usize;
+                let rows: Vec<Value> = (start..total.min(start + count))
+                    .map(|i| json!({"id": i, "title": format!("t{i}")}))
+                    .collect();
+                json!({"playlist_tracks": total, "playlist_loop": rows})
+            })
+            .await;
+            let queue = LmsClient::new(lms.url(), None).get_queue("A").await.unwrap();
+            assert_eq!(queue.len(), total);
+            assert!(queue.iter().enumerate().all(|(i, t)| t.title == format!("t{i}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_shrinks_while_loading_does_not_loop_forever() {
+        let lms = crate::test_util::MockLms::start_with(|params| match params[1][1].as_u64() {
+            Some(0) => json!({"playlist_tracks": 900, "playlist_loop": [{"id": 1, "title": "t"}]}),
+            _ => json!({"playlist_tracks": 900}),
+        })
+        .await;
+        assert_eq!(LmsClient::new(lms.url(), None).get_queue("A").await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn same_origin_needs_matching_scheme_host_and_port() {
+        assert!(same_origin("http://lms:9000/music/1/cover.jpg", BASE));
+        assert!(same_origin("http://LMS:9000/x", BASE));
+        assert!(!same_origin("http://lms:9001/x", BASE));
+        assert!(!same_origin("https://lms:9000/x", BASE));
+        assert!(!same_origin("http://lms.evil.com:9000/x", BASE));
+        assert!(!same_origin("http://lms:9000@evil.com/x", BASE));
+        assert!(!same_origin("not a url", BASE));
+    }
+
+    // Regression: every image request carried the LMS login, including station logos and podcast
+    // covers hosted elsewhere.
+    #[tokio::test]
+    async fn lms_credentials_are_not_sent_to_other_hosts() {
+        let lms = crate::test_util::MockLms::start().await;
+        let cdn = crate::test_util::MockLms::start().await;
+        let client = LmsClient::new(lms.url(), Some(("user".into(), "secret".into())));
+
+        client.fetch_image_bytes(&format!("{}/logo.png", cdn.base())).await.unwrap();
+        client.fetch_image_bytes(&format!("{}/music/1/cover.jpg", lms.base())).await.unwrap();
+
+        let has_auth = |r: &String| r.to_lowercase().contains("authorization:");
+        assert_eq!(cdn.requests().len(), 1);
+        assert!(!cdn.requests().iter().any(has_auth), "login leaked to a third-party host");
+        assert!(lms.requests().iter().all(has_auth), "the LMS server still needs the login");
     }
 
     #[test]

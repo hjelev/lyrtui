@@ -187,7 +187,7 @@ The config file lives at `~/.config/lyrtui/config.toml`:
 ```toml
 host = "localhost"
 port = 9000
-default_player = ""          # optional: player ID to select on startup
+default_player = ""          # optional: player ID to select on startup (updated when you pick a player)
 use_nerd_icons = false       # set to true if your terminal uses a Nerd Font
 auto_discover = true         # broadcast UDP to find LMS on startup
 broadcast_mask = "255.255.255.255"  # subnet for discovery broadcast
@@ -218,6 +218,8 @@ lyrtui extracts a dominant color from the current track's album art and uses it 
 #### Troubleshooting
 
 If the server rejects your credentials (HTTP 401), lyrtui shows **"Authentication failed — press c to edit config"** instead of a generic "Disconnected" message. Set `username`/`password` in the config menu.
+
+Your username and password are only ever sent to the configured server, never to third-party hosts that serve artwork.
 
 If the input stream floods with events lyrtui can't act on (e.g. a detached terminal/SSH
 session or garbled escape sequences), the app exits cleanly rather than spinning a CPU core.

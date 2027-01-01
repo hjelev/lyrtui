@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- The server username and password were sent along with every cover-art request, including to third-party hosts serving station logos and podcast covers; they now only go to the Lyrion server itself. If you use a password, consider changing it
+
+### Changed
+- Server replies appear on screen almost immediately instead of about half a second later
+- Only a player you pick in the Players view is remembered as the default, not one the app fell back to
+
+### Fixed
+- Player sync worked backwards: the chosen player was pulled into the other players' groups. Checked players now join the chosen one
+- Saving any setting, even a cosmetic one, switched control to the first player in the list; the app now only reconnects when the server or login changed
+- If your default player was offline, the app switched to another player for good and saved that as the new default; it now returns to your player when it comes back
+- Artists, album artists and playlists stayed empty for the whole session if the server wasn't up when the app started; they now load whenever the server becomes reachable
+- After switching to another server, the old server's library was still shown
+- Queues longer than 500 tracks were cut off, and "Remove songs after this" left the tracks past the cut in the queue
+- Crash in the config menu when typing after clicking a discovered server while a field was being edited
+- A crash no longer leaves the terminal in an unusable state
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

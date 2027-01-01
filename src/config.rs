@@ -123,6 +123,12 @@ impl Config {
 }
 
 pub fn config_path() -> PathBuf {
+    // Unit tests exercise code that saves the config; keep them away from the user's real file.
+    if cfg!(test) {
+        return std::env::temp_dir()
+            .join(format!("lyrtui-test-{}", std::process::id()))
+            .join("config.toml");
+    }
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("lyrtui")

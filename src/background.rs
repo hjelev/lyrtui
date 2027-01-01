@@ -366,6 +366,39 @@ pub fn load_folder_items(folder_id: Option<u32>, client: Arc<LmsClient>, tx: mps
     );
 }
 
+/// Load the lists that stay in memory for the whole session: artists, album artists, playlists.
+/// Failures are skipped; opening a view whose list is still empty asks again.
+pub fn load_library(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+    tokio::spawn(async move {
+        if let Ok(artists) = client.get_artists().await {
+            let _ = tx.send(AppMsg::ArtistsLoaded(artists)).await;
+        }
+        if let Ok(album_artists) = client.get_album_artists().await {
+            let _ = tx.send(AppMsg::AlbumArtistsLoaded(album_artists)).await;
+        }
+        if let Ok(playlists) = client.get_playlists().await {
+            let _ = tx.send(AppMsg::PlaylistsLoaded(playlists)).await;
+        }
+    });
+}
+
+/// Load artists for an open, still empty view. On failure it is sent an empty list, so it doesn't
+/// show "Loading..." forever.
+pub fn load_artists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+    tokio::spawn(async move {
+        let artists = client.get_artists().await.unwrap_or_default();
+        let _ = tx.send(AppMsg::ArtistsLoaded(artists)).await;
+    });
+}
+
+/// Album-artist counterpart of [`load_artists`].
+pub fn load_album_artists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+    tokio::spawn(async move {
+        let artists = client.get_album_artists().await.unwrap_or_default();
+        let _ = tx.send(AppMsg::AlbumArtistsLoaded(artists)).await;
+    });
+}
+
 pub fn load_playlists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
     spawn_if_ok(
         client,

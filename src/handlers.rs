@@ -895,27 +895,31 @@ fn apply_sync(app: &mut App, client: &Arc<LmsClient>) {
         .map(|(p, _)| p.playerid.clone())
         .collect();
 
-    // Unsync players that were synced but are now unchecked
-    for pid in &modal.initial_synced_ids {
-        if !now_checked.contains(pid) {
-            let pid = pid.clone();
-            spawn_fire(client, move |c| async move { c.unsync(&pid).await });
-        }
-    }
-    // Sync newly checked players (each joins player_id's group)
-    for pid in &now_checked {
-        let pid = pid.clone();
-        let master = modal.player_id.clone();
-        spawn_fire(
-            client,
-            move |c| async move { c.sync_with(&pid, &master).await },
-        );
-    }
+    // Players that were synced but are now unchecked.
+    let mut leaving: Vec<String> = modal
+        .initial_synced_ids
+        .iter()
+        .filter(|pid| !now_checked.contains(pid))
+        .cloned()
+        .collect();
     // If all are unchecked and self was in a group, unsync self too
     if now_checked.is_empty() && !modal.initial_synced_ids.is_empty() {
-        let pid = modal.player_id.clone();
-        spawn_fire(client, move |c| async move { c.unsync(&pid).await });
+        leaving.push(modal.player_id.clone());
     }
+
+    // One task, in order: each call changes group membership the next one depends on. A failed
+    // call doesn't stop the rest.
+    let player_id = modal.player_id;
+    spawn_fire(client, move |c| async move {
+        for pid in &leaving {
+            let _ = c.unsync(pid).await;
+        }
+        // Every checked player joins player_id's group, so it keeps playing its own queue.
+        for pid in &now_checked {
+            let _ = c.sync_with(&player_id, pid).await;
+        }
+        Ok(())
+    });
 }
 
 pub async fn handle_sync_modal_key(app: &mut App, key: KeyEvent, client: &Arc<LmsClient>) {
@@ -2044,37 +2048,45 @@ fn apply_config_save(app: &mut App, cfg: &mut config::Config, client: &Arc<LmsCl
     }
     match port_str.parse::<u16>() {
         Ok(port) if port > 0 => {
-            cfg.host = host;
-            cfg.port = port;
-            cfg.use_nerd_icons = use_nerd_icons;
-            cfg.auto_discover = auto_discover;
-            cfg.broadcast_mask = broadcast_mask;
-            cfg.disable_auto_colors = disable_auto_colors;
-            cfg.accent_lightness = accent_lightness;
-            cfg.image_protocol = image_protocol;
-            cfg.username = if username.is_empty() {
-                None
-            } else {
-                Some(username.clone())
+            // Built aside and only adopted once saved, so a failed save leaves `cfg` matching the
+            // live connection and a retry still sees what changed.
+            let new_cfg = config::Config {
+                host,
+                port,
+                use_nerd_icons,
+                auto_discover,
+                broadcast_mask,
+                disable_auto_colors,
+                accent_lightness,
+                image_protocol,
+                username: Some(username).filter(|s| !s.is_empty()),
+                password: Some(password).filter(|s| !s.is_empty()),
+                ..cfg.clone()
             };
-            cfg.password = if password.is_empty() {
-                None
-            } else {
-                Some(password.clone())
-            };
-            match cfg.save() {
+            match new_cfg.save() {
                 Ok(()) => {
-                    client.update_base_url(cfg.base_url());
-                    client.update_credentials(cfg.credentials());
+                    let connection_changed = new_cfg.base_url() != cfg.base_url()
+                        || new_cfg.credentials() != cfg.credentials();
+                    let server_changed = new_cfg.base_url() != cfg.base_url();
+                    *cfg = new_cfg;
                     app.use_nerd_icons = use_nerd_icons;
                     app.disable_auto_colors = disable_auto_colors;
                     app.accent_lightness = accent_lightness;
                     app.config_modal = None;
-                    app.connection = ConnectionState::Reconnecting;
-                    app.players = vec![];
-                    app.active_player = None;
-                    app.now_playing = None;
-                    app.status_message = Some("Reconnecting...".to_string());
+                    // A cosmetic change must not drop the session: that would hand control to
+                    // whichever player the server lists first.
+                    if server_changed {
+                        app.forget_library();
+                    }
+                    if connection_changed {
+                        client.update_base_url(cfg.base_url());
+                        client.update_credentials(cfg.credentials());
+                        app.connection = ConnectionState::Reconnecting;
+                        app.players = vec![];
+                        app.active_player = None;
+                        app.now_playing = None;
+                        app.status_message = Some("Reconnecting...".to_string());
+                    }
                 }
                 Err(e) => set_modal_error(app, &format!("Save error: {e}")),
             }
@@ -2094,9 +2106,13 @@ fn activate_config_field(
     client: &Arc<LmsClient>,
     tx: &mpsc::Sender<AppMsg>,
 ) {
-    let Some(kind) = app.config_modal.as_ref().map(|m| m.field_kind(idx)) else {
+    let Some(modal) = app.config_modal.as_mut() else {
         return;
     };
+    let kind = modal.field_kind(idx);
+    // A mouse click can land on another field mid-edit: that ends the edit. Left on, `cursor_pos`
+    // would belong to the old field's text. The text fields below turn it back on.
+    modal.editing = false;
     match kind {
         FieldKind::ToggleNerd => {
             if let Some(m) = app.config_modal.as_mut() {
@@ -2205,6 +2221,10 @@ pub fn handle_config_key(
     let Some(selected) = selected else { return };
 
     if editing {
+        // The edits below index by cursor position, so never let it point past the field's end.
+        if let Some(m) = app.config_modal.as_mut() {
+            m.cursor_pos = m.cursor_pos.min(m.current_field_char_count());
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Tab => {
                 if let Some(m) = app.config_modal.as_mut() {
@@ -2388,11 +2408,20 @@ fn select_my_music(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<App
         return;
     };
     match entry {
+        // Artists are normally loaded on connect; ask again if that failed or isn't done yet.
         MyMusicEntry::Artists => {
+            if app.artists.is_empty() {
+                app.is_loading = true;
+                background::load_artists(client.clone(), tx.clone());
+            }
             app.main_view = MainView::Library(LibraryView::Artists);
             app.main_selected = 0;
         }
         MyMusicEntry::AlbumArtists => {
+            if app.album_artists.is_empty() {
+                app.is_loading = true;
+                background::load_album_artists(client.clone(), tx.clone());
+            }
             app.main_view = MainView::Library(LibraryView::AlbumArtists);
             app.main_selected = 0;
         }
@@ -2731,6 +2760,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
             } else if let Some(player) = app.players.get(app.main_selected) {
                 let pid = player.playerid.clone();
                 app.active_player = Some(pid.clone());
+                app.preferred_player = Some(pid.clone());
                 if let Some(h) = app.now_playing_handle.take() {
                     h.abort();
                 }
@@ -3483,5 +3513,247 @@ pub async fn handle_app_search_input_key(
             app.app_search_input_active = false;
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Player;
+    use crate::app::ConfigModal;
+    use crate::test_util::MockLms;
+    use crossterm::event::KeyModifiers;
+    use serde_json::json;
+
+    struct Ctx {
+        app: App,
+        cfg: config::Config,
+        lms: MockLms,
+        client: Arc<LmsClient>,
+        tx: mpsc::Sender<AppMsg>,
+        _rx: mpsc::Receiver<AppMsg>,
+    }
+
+    /// An app connected to a mock server, with `playing` as the active player.
+    async fn ctx(players: &[&str], playing: &str) -> Ctx {
+        let lms = MockLms::start().await;
+        let (tx, _rx) = mpsc::channel(64);
+        let mut app = App::new(None);
+        app.connection = ConnectionState::Connected;
+        app.players = players
+            .iter()
+            .map(|id| serde_json::from_value::<Player>(json!({"playerid": id, "name": id})).unwrap())
+            .collect();
+        app.active_player = Some(playing.to_string());
+        let cfg = config::Config {
+            host: "127.0.0.1".into(),
+            port: lms.port(),
+            auto_discover: false,
+            broadcast_mask: "127.0.0.1".into(),
+            ..Default::default()
+        };
+        let client = Arc::new(LmsClient::new(cfg.base_url(), None));
+        Ctx { app, cfg, lms, client, tx, _rx }
+    }
+
+    impl Ctx {
+        fn open_config(&mut self) -> &mut ConfigModal {
+            let c = &self.cfg;
+            self.app.config_modal.insert(ConfigModal::new(
+                &c.host,
+                c.port,
+                c.username.as_deref(),
+                c.password.as_deref(),
+                c.use_nerd_icons,
+                c.auto_discover,
+                &c.broadcast_mask,
+                c.disable_auto_colors,
+                c.accent_lightness,
+                &c.image_protocol,
+            ))
+        }
+
+        fn config_key(&mut self, code: KeyCode) {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            handle_config_key(&mut self.app, key, &mut self.cfg, &self.client, &self.tx);
+        }
+
+        /// Left-click config-modal field `idx`.
+        fn click_config_field(&mut self, idx: usize) {
+            let area = Rect::new(0, 0, 120, 50);
+            let n = self.app.config_modal.as_ref().unwrap().discovered_servers.len();
+            let r = ui::compute_config_modal_rects(area, n).1[idx];
+            let click = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: r.x + 1,
+                row: r.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            handle_config_modal_mouse(
+                &mut self.app, click, &self.client, &self.tx, &mut self.cfg, area,
+            );
+        }
+
+        async fn apply_sync(&mut self, checked: &[bool]) {
+            let modal = self.app.sync_modal.as_mut().unwrap();
+            modal.checked = checked.to_vec();
+            modal.focus_buttons = true;
+            let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            handle_sync_modal_key(&mut self.app, enter, &self.client).await;
+        }
+    }
+
+    // Regression: LMS reads `A sync B` as "B joins A", but the calls were sent the other way
+    // round, pulling the chosen player out of its own group and into each checked one in turn.
+    #[tokio::test]
+    async fn checked_players_join_the_player_whose_modal_is_open() {
+        let mut x = ctx(&["A", "B", "C"], "A").await;
+        open_sync_modal(&mut x.app, 0);
+        x.apply_sync(&[true, true]).await;
+        assert_eq!(
+            x.lms.wait_for_calls(2).await,
+            [json!(["A", ["sync", "B"]]), json!(["A", ["sync", "C"]])]
+        );
+    }
+
+    #[tokio::test]
+    async fn players_leave_the_group_before_others_join() {
+        let mut x = ctx(&["A", "B", "C"], "A").await;
+        x.app.player_sync_groups.insert("A".into(), vec!["B".into()]);
+        open_sync_modal(&mut x.app, 0);
+        x.apply_sync(&[false, true]).await;
+        assert_eq!(
+            x.lms.wait_for_calls(2).await,
+            [json!(["B", ["sync", "-"]]), json!(["A", ["sync", "C"]])]
+        );
+    }
+
+    #[tokio::test]
+    async fn unchecking_everyone_dissolves_the_group() {
+        let mut x = ctx(&["A", "B"], "A").await;
+        x.app.player_sync_groups.insert("A".into(), vec!["B".into()]);
+        open_sync_modal(&mut x.app, 0);
+        x.apply_sync(&[false]).await;
+        assert_eq!(
+            x.lms.wait_for_calls(2).await,
+            [json!(["B", ["sync", "-"]]), json!(["A", ["sync", "-"]])]
+        );
+    }
+
+    // Regression: clicking a discovered server mid-edit swapped the field's text but kept the old
+    // cursor, and the next key panicked with an out-of-range index.
+    #[tokio::test]
+    async fn picking_a_discovered_server_mid_edit_ends_the_edit() {
+        let mut x = ctx(&["A"], "A").await;
+        let modal = x.open_config();
+        modal.host = "a-rather-long-hostname.local".into();
+        modal.discovered_servers = vec![("10.0.0.5".into(), 9000, None)];
+
+        x.click_config_field(0); // start editing the host, cursor at its end
+        assert!(x.app.config_modal.as_ref().unwrap().editing);
+        x.click_config_field(7); // pick the discovered server
+        assert!(!x.app.config_modal.as_ref().unwrap().editing);
+
+        for code in [KeyCode::Char('x'), KeyCode::Backspace, KeyCode::Delete] {
+            x.config_key(code);
+        }
+        let modal = x.app.config_modal.as_ref().unwrap();
+        assert_eq!((modal.host.as_str(), modal.port.as_str()), ("10.0.0.5", "9000"));
+    }
+
+    #[tokio::test]
+    async fn typing_with_a_stale_cursor_does_not_panic() {
+        for code in [KeyCode::Char('x'), KeyCode::Backspace, KeyCode::Delete, KeyCode::Left] {
+            let mut x = ctx(&["A"], "A").await;
+            let modal = x.open_config();
+            modal.host = "short".into();
+            modal.editing = true;
+            modal.cursor_pos = 20;
+            x.config_key(code);
+            assert!(x.app.config_modal.as_ref().unwrap().cursor_pos <= 6);
+        }
+    }
+
+    // Regression: saving any setting dropped the session, and the first listed player took over.
+    #[tokio::test]
+    async fn saving_a_cosmetic_setting_keeps_the_active_player() {
+        let mut x = ctx(&["A", "B"], "B").await;
+        x.open_config().use_nerd_icons = true;
+        x.config_key(KeyCode::Char('s'));
+
+        assert!(x.app.config_modal.is_none(), "the save went through");
+        assert!(x.cfg.use_nerd_icons && x.app.use_nerd_icons);
+        assert_eq!(x.app.active_player.as_deref(), Some("B"));
+        assert_eq!(x.app.players.len(), 2);
+        assert_eq!(x.app.connection, ConnectionState::Connected);
+    }
+
+    // Regression: the old server's artists stayed listed, with ids that mean nothing to the new one.
+    #[tokio::test]
+    async fn changing_server_drops_the_old_library() {
+        let mut x = ctx(&["A"], "A").await;
+        let artist = serde_json::from_value(json!({"id": 7, "artist": "Old"})).unwrap();
+        x.app.artists = vec![artist];
+        x.app.artist_artwork.insert("7".into(), None);
+        x.app.main_view = MainView::Library(LibraryView::Albums { artist_id: None });
+        // An open filter holds a copy of the old list and must not bring it back.
+        filter::open(&mut x.app);
+
+        x.open_config().host = "10.0.0.5".into();
+        x.config_key(KeyCode::Char('s'));
+        filter::clear_if_view_changed(&mut x.app);
+
+        assert!(x.app.artists.is_empty() && x.app.artist_artwork.is_empty());
+        assert!(x.app.local_filter.is_none());
+        assert_eq!(x.app.main_view, MainView::MyMusic);
+    }
+
+    #[tokio::test]
+    async fn opening_an_empty_artist_list_asks_the_server_again() {
+        let mut x = ctx(&["A"], "A").await;
+        for entry in [MyMusicEntry::Artists, MyMusicEntry::AlbumArtists] {
+            x.app.main_selected = MyMusicEntry::ALL.iter().position(|e| *e == entry).unwrap();
+            select_my_music(&mut x.app, &x.client, &x.tx);
+        }
+        assert!(x.app.is_loading);
+        let calls = x.lms.wait_for_calls(2).await;
+        assert!(calls.iter().all(|c| c[1][0] == "artists"), "{calls:?}");
+    }
+
+    // Regression: on an 800-track queue this deleted 490 tracks and left the last 300.
+    #[tokio::test]
+    async fn remove_after_covers_a_queue_longer_than_500() {
+        let mut x = ctx(&["A"], "A").await;
+        let rows: Vec<_> = (0..800).map(|i| json!({"id": i, "title": format!("t{i}")})).collect();
+        let server = MockLms::start_with(move |p| {
+            let (start, n) = (p[1][1].as_u64().unwrap() as usize, p[1][2].as_u64().unwrap() as usize);
+            json!({"playlist_tracks": 800, "playlist_loop": rows[start..800.min(start + n)]})
+        })
+        .await;
+        x.app.queue = LmsClient::new(server.url(), None).get_queue("A").await.unwrap();
+        utils::number_positions(&mut x.app.queue);
+        let len = utils::full_queue_len(&x.app);
+        execute_delete_queue_choice(&mut x.app, &x.client, &x.tx, 9, 2, len);
+
+        assert_eq!(x.lms.wait_for_calls(790).await.len(), 790);
+        assert_eq!(x.app.queue.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn saving_a_new_server_or_login_reconnects() {
+        let edits: [fn(&mut ConfigModal); 3] = [
+            |m| m.host = "10.0.0.5".into(),
+            |m| m.port = "9999".into(),
+            |m| (m.username, m.password) = ("user".into(), "secret".into()),
+        ];
+        for edit in edits {
+            let mut x = ctx(&["A", "B"], "B").await;
+            edit(x.open_config());
+            x.config_key(KeyCode::Char('s'));
+
+            assert_eq!(x.app.connection, ConnectionState::Reconnecting);
+            assert_eq!(x.app.active_player, None);
+            assert_eq!(x.client.server_base_url(), format!("http://{}:{}", x.cfg.host, x.cfg.port));
+        }
     }
 }

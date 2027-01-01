@@ -373,7 +373,11 @@ impl ContextMenu {
 pub struct App {
     pub connection: ConnectionState,
     pub players: Vec<Player>,
+    /// The player being controlled right now. May be a stand-in while `preferred_player` is away.
     pub active_player: Option<String>,
+    /// The player the user chose: `default_player` from the config, or an explicit pick in the
+    /// Players view. This, not a stand-in, is what gets saved back as the default.
+    pub preferred_player: Option<String>,
     pub now_playing: Option<NowPlaying>,
     pub queue: Vec<Track>,
 
@@ -535,7 +539,8 @@ impl App {
         Self {
             connection: ConnectionState::Reconnecting,
             players: vec![],
-            active_player: default_player,
+            active_player: default_player.clone(),
+            preferred_player: default_player,
             now_playing: None,
             queue: vec![],
             artists: vec![],
@@ -644,6 +649,40 @@ impl App {
         self.active_player.clone()
     }
 
+    /// Drop everything loaded from the server's library, for when the app moves to another server:
+    /// ids are only valid on the server they came from. Leaves any library view that shows it.
+    pub fn forget_library(&mut self) {
+        self.local_filter = None; // its backup is a copy of one of these lists
+        self.artists.clear();
+        self.album_artists.clear();
+        self.albums.clear();
+        self.tracks.clear();
+        self.playlists.clear();
+        self.recent_artists.clear();
+        self.new_music.clear();
+        self.folder_items.clear();
+        self.folder_nav_stack.clear();
+        self.artist_artwork.clear();
+        self.folder_artwork.clear();
+        self.previous_view = None;
+        if matches!(self.main_view, MainView::Library(_)) {
+            self.main_view = MainView::MyMusic;
+            self.main_selected = 0;
+        }
+    }
+
+    /// Which of `players` to control: the user's chosen player whenever the server lists it,
+    /// else whatever is already active, else the first one. `None` when the list is empty.
+    pub fn pick_active_player(&self, players: &[Player]) -> Option<String> {
+        let listed = |id: &&String| players.iter().any(|p| p.playerid == **id);
+        self.preferred_player
+            .as_ref()
+            .filter(listed)
+            .or(self.active_player.as_ref().filter(listed))
+            .or(players.first().map(|p| &p.playerid))
+            .cloned()
+    }
+
     /// Ids of every known player, cloned. Used by the "all players" volume/power/mute actions.
     pub fn player_ids(&self) -> Vec<String> {
         self.players.iter().map(|p| p.playerid.clone()).collect()
@@ -710,4 +749,40 @@ pub enum AppMsg {
     Error(String),
     DiscoveredServers(Vec<(String, u16, Option<String>)>),
     CurrentServerVersionLoaded(Option<String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn players(ids: &[&str]) -> Vec<Player> {
+        ids.iter()
+            .map(|id| serde_json::from_value(serde_json::json!({"playerid": id, "name": id})).unwrap())
+            .collect()
+    }
+
+    // Regression: a default player that was briefly offline was replaced by the first listed one
+    // for good, and that stand-in was then saved as the new default on quit.
+    #[test]
+    fn chosen_player_is_kept_while_away_and_restored_when_back() {
+        let mut app = App::new(Some("kitchen".into()));
+
+        app.active_player = app.pick_active_player(&players(&["bedroom", "office"]));
+        assert_eq!(app.active_player.as_deref(), Some("bedroom"));
+        assert_eq!(app.preferred_player.as_deref(), Some("kitchen"));
+
+        // The stand-in doesn't hop around when the list order changes.
+        app.active_player = app.pick_active_player(&players(&["office", "bedroom"]));
+        assert_eq!(app.active_player.as_deref(), Some("bedroom"));
+
+        app.active_player = app.pick_active_player(&players(&["bedroom", "kitchen"]));
+        assert_eq!(app.active_player.as_deref(), Some("kitchen"));
+    }
+
+    #[test]
+    fn first_player_is_used_when_none_was_chosen() {
+        let app = App::new(None);
+        assert_eq!(app.pick_active_player(&players(&["a", "b"])).as_deref(), Some("a"));
+        assert_eq!(app.pick_active_player(&[]), None);
+    }
 }

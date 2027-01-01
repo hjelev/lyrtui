@@ -43,7 +43,34 @@ fn log_event_debug(msg: &str) {
     }
 }
 
-pub fn poll_event(tick_rate: Duration) -> Result<InputEvent> {
+/// How long to block on input before checking `wake`. Short enough that a server reply shows up
+/// at once, long enough to merge a burst of replies into one redraw and cost no noticeable CPU.
+const WAKE_CHECK: Duration = Duration::from_millis(25);
+
+/// Block until input is ready (`true`), or until `deadline` passes or `wake` reports true
+/// (`false`). `poll` is `event::poll`; a parameter so the timing can be tested without a terminal.
+fn wait_for_input(
+    deadline: Instant,
+    wake: &dyn Fn() -> bool,
+    mut poll: impl FnMut(Duration) -> std::io::Result<bool>,
+) -> Result<bool> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        if poll(remaining.min(WAKE_CHECK))? {
+            return Ok(true);
+        }
+        if wake() {
+            return Ok(false);
+        }
+    }
+}
+
+/// Wait up to `tick_rate` for the next input event. Returns `Tick` early once `wake` reports true
+/// (the app has messages to process); pending input always goes first.
+pub fn poll_event(tick_rate: Duration, wake: &dyn Fn() -> bool) -> Result<InputEvent> {
     // Treat `tick_rate` as a hard budget. Events we drop (key Release, focus change, bracketed
     // paste, partial/garbled escape sequences, EOF spam) return from `event::read` instantly and
     // do NOT consume the poll timeout. Returning `Tick` on each one would let a continuous stream
@@ -52,8 +79,7 @@ pub fn poll_event(tick_rate: Duration) -> Result<InputEvent> {
     let deadline = Instant::now() + tick_rate;
     let mut dropped: u32 = 0;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || !event::poll(remaining)? {
+        if !wait_for_input(deadline, wake, event::poll)? {
             return Ok(InputEvent::Tick);
         }
         match event::read()? {
@@ -166,5 +192,39 @@ pub fn key_to_action(key: KeyEvent) -> Action {
         (KeyCode::Char('/'), _) => Action::OpenLocalFilter,
         (KeyCode::Char(c @ '1'..='8'), _) => Action::NavToSidebar(c as usize - '1' as usize),
         _ => Action::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stands in for a terminal with no input: every poll runs into its timeout.
+    fn no_input(timeout: Duration) -> std::io::Result<bool> {
+        std::thread::sleep(timeout);
+        Ok(false)
+    }
+
+    // Regression: a message arriving while the loop waited for input stayed unprocessed until the
+    // whole tick had passed.
+    #[test]
+    fn a_queued_message_ends_the_input_wait_early() {
+        let start = Instant::now();
+        let ready = wait_for_input(start + Duration::from_secs(5), &|| true, no_input).unwrap();
+        assert!(!ready);
+        assert!(start.elapsed() < Duration::from_secs(1), "waited {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn without_messages_the_full_wait_is_used() {
+        let start = Instant::now();
+        assert!(!wait_for_input(start + Duration::from_millis(80), &|| false, no_input).unwrap());
+        assert!(start.elapsed() >= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn input_goes_before_queued_messages() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(wait_for_input(deadline, &|| true, |_| Ok(true)).unwrap());
     }
 }
