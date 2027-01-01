@@ -403,14 +403,14 @@ async fn handle_full_art_mouse(
         MouseEventKind::Down(MouseButton::Left) => {
             let image_rect = ui::compute_full_art_image_rect(terminal_area, app);
             if point_in(col, row, image_rect) {
-                app.full_art_mode = false;
+                exit_full_art(app);
                 cfg.full_art_mode = false;
                 let _ = cfg.save();
                 return;
             }
             let exit_rect = ui::compute_full_art_footer_exit_rect(terminal_area);
             if point_in(col, row, exit_rect) {
-                app.full_art_mode = false;
+                exit_full_art(app);
                 return;
             }
             let ctrl_rects = ui::compute_full_art_control_rects(terminal_area, app);
@@ -462,7 +462,7 @@ async fn handle_full_art_mouse(
             }
             let player_rect = ui::compute_full_art_footer_player_rect(terminal_area, app);
             if point_in(col, row, player_rect) {
-                app.full_art_mode = false;
+                exit_full_art(app);
                 cfg.full_art_mode = false;
                 let _ = cfg.save();
                 jump_to(app, MainView::Players);
@@ -582,10 +582,9 @@ pub async fn handle_mouse_event(
                 let art_rect =
                     ui::compute_statusbar_art_rect(terminal_area, app.status_height, app.art_col_w);
                 if point_in(col, row, art_rect) && app.now_playing.is_some() {
-                    app.full_art_mode = true;
+                    enter_full_art(app);
                     cfg.full_art_mode = true;
                     let _ = cfg.save();
-                    app.main_selected = now_playing_queue_index(app);
                 }
             }
 
@@ -1409,7 +1408,7 @@ fn adjust_volume(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>, delta:
         {
             np.volume = nv;
         }
-    } else if let MainView::Players = &app.main_view {
+    } else if in_players_view(app) {
         if app.players_focus_global {
             for pid in app.player_ids() {
                 let nv = new_vol(player_volume_or_default(app, &pid));
@@ -1610,6 +1609,31 @@ fn navigate_back(app: &mut App) {
     }
 }
 
+/// Show Big Art Mode. The cursor moves to its queue list; the view behind keeps its own row.
+fn enter_full_art(app: &mut App) {
+    app.saved_main_selected = Some(app.main_selected);
+    app.main_selected = now_playing_queue_index(app);
+    app.full_art_mode = true;
+    app.focus_sidebar = false;
+    // No input box of the view behind may go on taking keys.
+    app.search_input_active = false;
+    app.app_search_input_active = false;
+    if let Some(f) = &mut app.local_filter {
+        f.editing = false;
+    }
+}
+
+/// Return from Big Art Mode to the view behind it.
+fn exit_full_art(app: &mut App) {
+    app.full_art_mode = false;
+    app.main_selected = app.saved_main_selected.take().unwrap_or(0);
+}
+
+/// Whether the Players view has the keyboard: it may also be hidden behind Big Art Mode.
+fn in_players_view(app: &App) -> bool {
+    matches!(app.main_view, MainView::Players) && !app.full_art_mode
+}
+
 /// Returns true if the app should quit.
 pub async fn handle_action(
     app: &mut App,
@@ -1618,6 +1642,25 @@ pub async fn handle_action(
     tx: &mpsc::Sender<AppMsg>,
     vol_sync_tx: &mpsc::Sender<(String, u8)>,
 ) -> bool {
+    // Big Art Mode covers the whole screen, so nothing may act on the view hidden behind it.
+    if app.full_art_mode {
+        match action {
+            Action::Back => {
+                exit_full_art(app);
+                return false;
+            }
+            Action::NavToSidebar(_) => exit_full_art(app),
+            Action::FocusSidebar
+            | Action::FocusMain
+            | Action::ToggleFocus
+            | Action::AddToQueue
+            | Action::TogglePower
+            | Action::ScopePrev
+            | Action::ScopeNext
+            | Action::OpenLocalFilter => return false,
+            _ => {}
+        }
+    }
     match action {
         Action::Quit => return true,
 
@@ -1761,7 +1804,7 @@ pub async fn handle_action(
         Action::ToggleMute => {
             if app.global_volume_control {
                 toggle_mute_all(app, vol_sync_tx);
-            } else if let MainView::Players = &app.main_view {
+            } else if in_players_view(app) {
                 if app.players_focus_global {
                     toggle_mute_all(app, vol_sync_tx);
                 } else if let Some(player) = app.players.get(app.main_selected) {
@@ -1826,14 +1869,11 @@ pub async fn handle_action(
         }
 
         Action::ToggleFullArtMode => {
-            if !app.full_art_mode {
-                app.saved_main_selected = Some(app.main_selected);
-                app.focus_sidebar = false;
-                app.main_selected = now_playing_queue_index(app);
-            } else if let Some(saved) = app.saved_main_selected.take() {
-                app.main_selected = saved;
+            if app.full_art_mode {
+                exit_full_art(app);
+            } else {
+                enter_full_art(app);
             }
-            app.full_art_mode = !app.full_art_mode;
         }
 
         Action::DeleteQueueItem => {
@@ -3878,6 +3918,54 @@ mod tests {
         receive(&mut x, reply).await;
         assert!(!x.app.is_loading());
         assert_eq!(x.app.status_message.as_deref(), Some("Couldn't load the list"));
+    }
+
+    // Regression: these keys acted on the view behind Big Art Mode, using the queue's cursor row.
+    #[tokio::test]
+    async fn big_art_mode_keys_leave_the_hidden_view_alone() {
+        let (vol, _vol_rx) = mpsc::channel(8);
+        let mut x = ctx(&["A", "B"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Library(LibraryView::Artists);
+        x.app.artists = (0..50).map(artist).collect();
+        x.app.main_selected = 4;
+        macro_rules! press {
+            ($a:expr) => {
+                handle_action(&mut x.app, $a, &x.client, &x.tx, &vol).await
+            };
+        }
+        press!(Action::ToggleFullArtMode);
+        x.app.main_selected = 38; // moved down the queue
+        press!(Action::AddToQueue);
+        press!(Action::OpenLocalFilter);
+        press!(Action::FocusMain);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(x.lms.calls(), Vec::<serde_json::Value>::new());
+        assert!(x.app.local_filter.is_none() && x.app.full_art_mode);
+
+        // Back leaves the mode, and the view behind is as it was.
+        press!(Action::Back);
+        assert!(!x.app.full_art_mode);
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Artists));
+        assert_eq!(x.app.main_selected, 4);
+
+        // A section key leaves it too, and goes there.
+        press!(Action::ToggleFullArtMode);
+        press!(Action::NavToSidebar(0));
+        assert!(!x.app.full_art_mode);
+        assert_eq!(x.app.main_view, MainView::MyMusic);
+    }
+
+    #[tokio::test]
+    async fn big_art_mode_volume_is_the_active_players() {
+        let (vol, _vol_rx) = mpsc::channel(8);
+        let mut x = ctx(&["A", "B"], "A").await;
+        x.app.player_volumes = [("A".to_string(), 40), ("B".to_string(), 40)].into();
+        x.app.main_view = MainView::Players;
+        enter_full_art(&mut x.app);
+        x.app.main_selected = 1; // a queue row, not player B
+        handle_action(&mut x.app, Action::VolumeUp, &x.client, &x.tx, &vol).await;
+        assert_eq!(x.app.player_volumes["B"], 40);
     }
 
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one

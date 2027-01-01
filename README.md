@@ -176,7 +176,7 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 | `Space` | Toggle sync checkbox (in sync modal) |
 | `Tab` | Switch focus between player list and buttons (in sync modal) |
 | `c` | Open server configuration |
-| `` ` `` | Toggle Big Art Mode |
+| `` ` `` | Toggle Big Art Mode (`Esc` also leaves it, `1`–`8` leaves it and opens that section) |
 | `Esc` `Esc` | Double-press from any sub-section to jump back to the root navigation |
 | `q` / `Ctrl-c` | Quit |
 

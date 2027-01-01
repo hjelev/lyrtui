@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reconnecting to the server replaced an open Radio or Apps submenu with the top-level list, and opening a search result could break later Radios and Apps searches
 - A slow reply from the server could replace the list you had moved on to, or move the cursor in another view
 - A list that failed to load showed "Loading..." forever, or kept the previous list on screen; it now says so. Global search shows "Searching..." instead of "No results found" while it runs
+- In Big Art Mode, `a`, `/`, `Esc`, the number keys, volume and mute acted on the view hidden behind it. `Esc` now leaves the mode, the number keys leave it and open that section, and `a` and `/` do nothing there
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

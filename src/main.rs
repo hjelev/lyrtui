@@ -521,6 +521,7 @@ where
                     handlers::handle_local_filter_key(&mut app, key);
                 } else if matches!(app.main_view, MainView::Players)
                     && !app.focus_sidebar
+                    && !app.full_art_mode
                     && matches!(key.code, crossterm::event::KeyCode::Char('s'))
                 {
                     let idx = app.main_selected;
