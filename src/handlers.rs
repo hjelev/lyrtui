@@ -1054,6 +1054,37 @@ fn next_enabled_delete_option(sel: u8, dir: i8, enabled: &[bool; 5]) -> u8 {
     sel
 }
 
+/// Show a freshly loaded queue. It is reloaded while the remove dialog may be open, so the dialog
+/// follows its track to the new row, or closes if that track is no longer in the queue.
+pub fn replace_queue(app: &mut App, queue: Vec<Track>) {
+    let target = app
+        .confirm_delete_queue_item
+        .and_then(|idx| app.queue.get(idx).map(|t| (t.clone(), utils::server_pos(&app.queue, idx))));
+    app.queue = queue;
+    // Re-apply an active queue filter so the refresh doesn't discard it.
+    filter::reapply_if_active(app, &MainView::Queue);
+
+    if app.confirm_delete_queue_item.is_none() {
+        return;
+    }
+    let row = target.and_then(|(track, pos)| {
+        // A stream's title changes while it plays, so only go by title when there is no id.
+        let same = |t: &Track| match (&t.id, &track.id) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => t.title == track.title,
+            _ => false,
+        };
+        // The queue may hold the track more than once: take the copy nearest the old position.
+        (0..app.queue.len())
+            .filter(|&i| same(&app.queue[i]))
+            .min_by_key(|&i| utils::server_pos(&app.queue, i).abs_diff(pos))
+    });
+    if row.is_none() {
+        app.status_message = Some("The queue changed: that song is no longer in it".to_string());
+    }
+    app.confirm_delete_queue_item = row;
+}
+
 /// Execute one of the four queue-removal choices (0=this, 1=before, 2=after, 3=all).
 fn execute_delete_queue_choice(
     app: &mut App,
@@ -3966,6 +3997,33 @@ mod tests {
         x.app.main_selected = 1; // a queue row, not player B
         handle_action(&mut x.app, Action::VolumeUp, &x.client, &x.tx, &vol).await;
         assert_eq!(x.app.player_volumes["B"], 40);
+    }
+
+    fn queue_of(ids: &[i64]) -> Vec<Track> {
+        let mut q: Vec<Track> = ids
+            .iter()
+            .map(|id| serde_json::from_value(json!({"id": id, "title": format!("t{id}")})).unwrap())
+            .collect();
+        utils::number_positions(&mut q);
+        q
+    }
+
+    // Regression: the dialog remembered a row number, so when the queue changed under it, it
+    // removed whichever song had moved into that row.
+    #[tokio::test]
+    async fn remove_dialog_follows_its_song_when_the_queue_reloads() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.queue = queue_of(&[1, 2, 3, 2]);
+        x.app.confirm_delete_queue_item = Some(3);
+        replace_queue(&mut x.app, queue_of(&[2, 3, 2]));
+        assert_eq!(x.app.confirm_delete_queue_item, Some(2));
+        let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+        handle_confirm_delete_queue_item_key(&mut x.app, yes, &x.client, &x.tx).await;
+        assert_eq!(x.lms.wait_for_calls(1).await, [json!(["A", ["playlist", "delete", 2]])]);
+
+        x.app.confirm_delete_queue_item = Some(0);
+        replace_queue(&mut x.app, queue_of(&[3]));
+        assert_eq!(x.app.confirm_delete_queue_item, None);
     }
 
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one

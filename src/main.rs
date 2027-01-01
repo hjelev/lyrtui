@@ -686,6 +686,11 @@ async fn handle_msg(
         AppMsg::AuthFailed => app.connection = ConnectionState::AuthFailed,
         AppMsg::PlayersLoaded(players) => {
             if let Some(pid) = app.pick_active_player(&players) {
+                if app.active_player.as_deref() != Some(&pid) {
+                    // These dialogs ask about the queue of the player that was active.
+                    app.confirm_delete_queue_item = None;
+                    app.confirm_clear_queue = false;
+                }
                 if app.active_player.as_deref() != Some(&pid) || app.now_playing_handle.is_none() {
                     if let Some(h) = app.now_playing_handle.take() {
                         h.abort();
@@ -715,10 +720,7 @@ async fn handle_msg(
         AppMsg::QueueLoaded(pid, mut q) => {
             if app.active_player.as_deref() == Some(pid.as_str()) {
                 utils::number_positions(&mut q);
-                app.queue = q;
-                // The now-playing loop reloads the queue periodically; re-apply an active
-                // queue filter so the refresh doesn't discard it.
-                filter::reapply_if_active(app, &MainView::Queue);
+                handlers::replace_queue(app, q);
             }
         }
         // These three also arrive on a reconnect, possibly while their list is being filtered.
