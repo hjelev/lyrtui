@@ -62,7 +62,7 @@ code, pre, kbd { font-family: ui-monospace, "SFMono-Regular", "JetBrains Mono", 
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
-.brand img { height: 30px; display: block; }
+.brand img { height: 44px; display: block; }
 .top-nav { display: flex; gap: 1.4rem; align-items: center; flex-wrap: wrap; }
 .top-nav a { color: var(--muted); font-size: 0.95rem; }
 .top-nav a:hover { color: var(--text); text-decoration: none; }
@@ -330,7 +330,7 @@ kbd {
   margin-top: 2rem;
   color: var(--muted);
 }
-.footer-logo { height: 34px; opacity: 0.85; margin-bottom: 0.8rem; }
+.footer-logo { height: 56px; opacity: 0.85; margin-bottom: 0.8rem; }
 .site-footer p { margin: 0.3rem 0; }
 .site-footer .muted { font-size: 0.85rem; opacity: 0.7; }
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/logo_tr.png" alt="lyrtui - lyrion music server in your terminal" width="500">
+  <img src="screenshots/logo.png" alt="lyrtui - lyrion music server in your terminal" width="500">
 </p>
 
 ___
