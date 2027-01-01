@@ -82,6 +82,11 @@ fn styled_block<'a>(title: &'a str, border_style: Style, title_color: Color) -> 
         .title(title)
 }
 
+/// The app version, for the right end of a panel's top border.
+fn version_title() -> Line<'static> {
+    Line::from(concat!(" lyrtui v", env!("CARGO_PKG_VERSION"), " ")).right_aligned()
+}
+
 fn vol_bar_spans(value: u8, bar_w: usize, bar_color: Color, bg: Color, use_nerd_icons: bool) -> Vec<Span<'static>> {
     let filled = (value as usize * bar_w) / 100;
     let unfilled = bar_w.saturating_sub(filled);
@@ -2046,7 +2051,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     } else {
         Style::default().fg(unfocus_border_color(raw_accent))
     };
-    let block = styled_block(" Keyboard Shortcuts ", border_style, accent);
+    let block = styled_block(" Keyboard Shortcuts ", border_style, accent).title(version_title());
     let inner = render_bordered_panel(f, block, area);
 
     let col_w = inner.width / 2;
@@ -3863,7 +3868,8 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent_bright))
         .title_style(Style::default().fg(accent_bright))
-        .title(" Configuration ");
+        .title(" Configuration ")
+        .title(version_title());
 
     let inner = render_bordered_panel(f, block, popup);
 
@@ -4249,6 +4255,19 @@ mod tests {
         assert!(find(&render(&app, area), "Mute / unmute").is_none());
         app.help_scroll = app.help_max_scroll.get();
         assert!(find(&render(&app, area), "Mute / unmute").is_some());
+    }
+
+    #[test]
+    fn help_and_config_show_the_version() {
+        let area = Rect::new(0, 0, 80, 30);
+        let version = concat!("lyrtui v", env!("CARGO_PKG_VERSION"));
+        let mut app = connected_app();
+        assert!(find(&render(&app, area), version).is_none());
+        app.main_view = MainView::Help;
+        assert!(find(&render(&app, area), version).is_some());
+        app.main_view = MainView::MyMusic;
+        app.config_modal = Some(ConfigModal::new("h", 9000, None, None, false, false, "m", false, 65, "auto"));
+        assert!(find(&render(&app, area), version).is_some());
     }
 
     // Regression: every track with the title of the current song was marked as playing.

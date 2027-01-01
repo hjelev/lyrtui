@@ -61,6 +61,7 @@ Browse and search your music library, internet radio, and installed streaming ap
 - Optional **Nerd Font icons** throughout the UI (toggle in config)
 - Add any selected track, album, artist, or radio stream to the queue with `a` (non-destructive append)
 - In-app help screen listing all keyboard shortcuts
+- App version shown in the top border of the help and config screens
 - Graceful reconnection when the server is unreachable
 - **Cross-platform** — runs natively on Linux, macOS, and Windows
 

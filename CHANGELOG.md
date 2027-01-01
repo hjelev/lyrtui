@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The help and config screens show the app version
+
 ### Security
 - The server username and password were sent along with every cover-art request, including to third-party hosts serving station logos and podcast covers; they now only go to the Lyrion server itself. If you use a password, consider changing it
 - With auto-discover on, whichever server on the network answered first replaced the configured one and was sent its username and password. The configured server is now kept whenever it answers, and a network scan from the config menu no longer sends your login to every server it finds
