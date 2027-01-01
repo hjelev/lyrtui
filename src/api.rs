@@ -30,6 +30,8 @@ const LIMIT_FULL: u64 = 10_000;
 const LIMIT_BROWSE: u64 = 200;
 /// Queue rows per request; `get_queue` keeps asking until it has them all.
 const QUEUE_PAGE: usize = 500;
+/// Recently played tracks to collect artists from: many, as whole albums share one artist.
+const RECENT_TRACKS: usize = 1000;
 
 // LMS `tags:` strings selecting which fields the server returns for each query.
 const TAG_NOW_PLAYING: &str = "tags:adltuKy";
@@ -472,41 +474,34 @@ impl LmsClient {
         .await
     }
 
+    /// Artists of the most recently played tracks, latest first. Sorts by raw SQL because the named
+    /// `recentlyplayed` sort only exists from LMS 9.1 on, and older servers silently ignore it.
     pub async fn get_recently_played_artists(&self, limit: usize) -> Result<Vec<Artist>> {
-        let fetch_count = (limit * 5).max(200);
-        let params = [
-            json!("titles"),
-            json!(0),
-            json!(fetch_count),
-            json!("sort:lastplayed"),
-            json!("tags:a"),
-        ];
-        let (tracks_res, all_artists_res) = tokio::join!(
-            self.rpc("", &params),
-            self.get_artists(),
-        );
-        let mut result = tracks_res?;
-        let all_artists = all_artists_res.unwrap_or_default();
-        // Build name → id map from the authoritative artists list
-        let name_to_id: std::collections::HashMap<String, Value> = all_artists
-            .into_iter()
-            .map(|a| (a.artist.to_lowercase(), a.id))
-            .collect();
-        let tracks = take_array(&mut result, "titles_loop");
+        let mut result = self
+            .rpc(
+                "",
+                &[
+                    json!("titles"),
+                    json!(0),
+                    json!(RECENT_TRACKS),
+                    json!("sort:sql=tracks_persistent.lastplayed DESC"),
+                    json!("search:sql=tracks_persistent.lastplayed > 0"),
+                    // `R` (rating) is what makes the server join the tracks_persistent table.
+                    json!("tags:asR"),
+                ],
+            )
+            .await?;
         let mut seen = std::collections::HashSet::new();
-        let mut artists = Vec::new();
-        for v in tracks {
-            if let Some(name) = v["artist"].as_str().filter(|s| !s.is_empty())
-                && seen.insert(name.to_lowercase())
-                && let Some(id) = name_to_id.get(&name.to_lowercase())
-            {
-                artists.push(Artist { id: id.clone(), artist: name.to_string() });
-                if artists.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(artists)
+        Ok(take_array(&mut result, "titles_loop")
+            .into_iter()
+            .filter_map(|v| {
+                let artist = v["artist"].as_str().filter(|s| !s.is_empty())?.to_string();
+                let id = Some(&v["artist_id"]).filter(|id| !id.is_null())?.clone();
+                Some(Artist { id, artist })
+            })
+            .filter(|a| seen.insert(a.artist.to_lowercase()))
+            .take(limit)
+            .collect())
     }
 
     pub async fn get_new_music(&self, limit: usize) -> Result<Vec<Album>> {
@@ -1429,6 +1424,31 @@ mod tests {
         assert_eq!(bare.item_type, "link");
         assert_eq!(bare.item_id, None);
         assert_eq!(bare.artwork_url, None);
+    }
+
+    // Regression: the query used a sort LMS doesn't know, so the list was really the artists of the
+    // alphabetically first tracks.
+    #[tokio::test]
+    async fn recent_artists_are_sorted_by_last_played() {
+        let lms = crate::test_util::MockLms::start_with(|_| {
+            json!({"titles_loop": [
+                {"id": 1, "title": "z", "artist": "Wailers", "artist_id": "9"},
+                {"id": 2, "title": "a", "artist": "Wailers", "artist_id": "9"},
+                {"id": 3, "title": "no artist"},
+                {"id": 4, "title": "m", "artist": "Abba", "artist_id": "4"},
+                {"id": 5, "title": "b", "artist": "Sting", "artist_id": "5"},
+            ]})
+        })
+        .await;
+        let client = LmsClient::new(lms.url(), None);
+        let artists = client.get_recently_played_artists(2).await.unwrap();
+        let got: Vec<_> = artists.iter().map(|a| (a.artist.as_str(), &a.id)).collect();
+        assert_eq!(got, [("Wailers", &json!("9")), ("Abba", &json!("4"))]);
+
+        let calls = lms.calls();
+        let params = calls[0][1].as_array().unwrap();
+        assert!(params.contains(&json!("sort:sql=tracks_persistent.lastplayed DESC")));
+        assert!(params.contains(&json!("tags:asR")), "the sort needs the join that R triggers");
     }
 
     // Regression: only the first 500 tracks were fetched, so longer queues were cut off and

@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Artists, album artists and playlists stayed empty for the whole session if the server wasn't up when the app started; they now load whenever the server becomes reachable
 - After switching to another server, the old server's library was still shown
 - Queues longer than 500 tracks were cut off, and "Remove songs after this" left the tracks past the cut in the queue
+- *Recently Played Artists* listed artists alphabetically by track title; it now shows the ones you played last
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 
