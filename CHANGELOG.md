@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every track with the same title as the current song was marked as playing in an album
 - A key pressed right after scrolling was ignored. `Ctrl-c` typed a "c" in text fields and did nothing in dialogs; it now quits everywhere
 - A crash or full disk while saving settings could leave a damaged config file
+- Updated dependencies, including ten with published security or soundness advisories
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 
