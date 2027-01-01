@@ -3689,6 +3689,41 @@ mod tests {
         filter::recompute(app);
     }
 
+    // Regression: only the queue refreshed an open filter, so any other list that arrived while the
+    // filter was open was thrown away on Esc.
+    #[tokio::test]
+    async fn a_list_that_loads_under_an_open_filter_survives_it() {
+        let album = || serde_json::from_value(json!({"id": 1, "album": "a"})).unwrap();
+        let track = || serde_json::from_value(json!({"id": 1, "title": "t"})).unwrap();
+        let artist = || serde_json::from_value(json!({"id": 1, "artist": "a"})).unwrap();
+        let file = || crate::api::FolderItem {
+            id: 1,
+            filename: "f".into(),
+            item_type: FolderItemType::Folder,
+            duration: None,
+            url: None,
+        };
+        let lib = MainView::Library;
+        let cases = [
+            (lib(LibraryView::Albums { artist_id: Some("7".into()) }), AppMsg::AlbumsLoaded(vec![album()])),
+            (lib(LibraryView::Tracks { album_id: Some("7".into()) }), AppMsg::TracksLoaded(vec![track()])),
+            (lib(LibraryView::RecentlyPlayedArtists), AppMsg::RecentArtistsLoaded(vec![artist()])),
+            (lib(LibraryView::NewMusic), AppMsg::NewMusicLoaded(vec![album()])),
+            (lib(LibraryView::Folder { folder_id: Some(7) }), AppMsg::FolderItemsLoaded(vec![file()])),
+            (MainView::Radio, AppMsg::RadioItemsLoaded(vec![folder("r")])),
+            (MainView::Apps, AppMsg::AppItemsLoaded(vec![folder("r")])),
+            (MainView::Favourites, AppMsg::FavItemsLoaded(vec![folder("r")])),
+        ];
+        for (view, reply) in cases {
+            let mut x = ctx(&["A"], "A").await;
+            x.app.main_view = view.clone();
+            filter::open(&mut x.app);
+            crate::handle_msg(&mut x.app, reply, &x.client, &x.tx).await;
+            filter::clear(&mut x.app);
+            assert_eq!(utils::main_list_len(&x.app), 1, "{view:?}");
+        }
+    }
+
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one
     // level down, so Back showed the parent under the child's title and then lost items.
     #[tokio::test]

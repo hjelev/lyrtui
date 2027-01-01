@@ -741,14 +741,27 @@ async fn handle_msg(
             }
             app.dstm_providers = list;
         }
-        AppMsg::AlbumsLoaded(a) => { app.albums = a; app.is_loading = false; }
+        AppMsg::AlbumsLoaded(a) => {
+            app.albums = a;
+            app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Albums { .. })));
+        }
         AppMsg::TracksLoaded(mut t) => {
             utils::number_positions(&mut t);
             app.tracks = t;
             app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Tracks { .. })));
         }
-        AppMsg::RecentArtistsLoaded(a) => { app.recent_artists = a; app.is_loading = false; }
-        AppMsg::NewMusicLoaded(a) => { app.new_music = a; app.is_loading = false; }
+        AppMsg::RecentArtistsLoaded(a) => {
+            app.recent_artists = a;
+            app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::RecentlyPlayedArtists)));
+        }
+        AppMsg::NewMusicLoaded(a) => {
+            app.new_music = a;
+            app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::NewMusic)));
+        }
         AppMsg::RadioItemsLoaded(items) => {
             if app.radio_nav_stack.is_empty() {
                 app.radio_services = items.clone();
@@ -758,6 +771,7 @@ async fn handle_msg(
                 app.main_selected = 0;
             }
             app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Radio));
         }
         AppMsg::AppItemsLoaded(items) => {
             if app.app_nav_stack.is_empty() {
@@ -768,9 +782,20 @@ async fn handle_msg(
                 app.main_selected = 0;
             }
             app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Apps));
         }
-        AppMsg::FavItemsLoaded(items) => { app.fav_items = items; app.main_selected = 0; app.is_loading = false; }
-        AppMsg::FolderItemsLoaded(items) => { app.folder_items = items; app.main_selected = 0; app.is_loading = false; }
+        AppMsg::FavItemsLoaded(items) => {
+            app.fav_items = items;
+            app.main_selected = 0;
+            app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Favourites));
+        }
+        AppMsg::FolderItemsLoaded(items) => {
+            app.folder_items = items;
+            app.main_selected = 0;
+            app.is_loading = false;
+            filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Folder { .. })));
+        }
         AppMsg::PlayerVolumesLoaded(volumes) => {
             let now = std::time::Instant::now();
             // Drop stale pending entries, then skip pids still within the guard window

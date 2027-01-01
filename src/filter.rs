@@ -247,6 +247,16 @@ pub fn reapply_if_active(app: &mut App, view: &MainView) {
     }
 }
 
+/// [`reapply_if_active`] for a load whose view carries an id: `owns` picks the views the new list
+/// belongs to.
+pub fn reapply_after_load(app: &mut App, owns: fn(&MainView) -> bool) {
+    if let Some(owner) = app.local_filter.as_ref().map(|f| f.owner.clone())
+        && owns(&owner)
+    {
+        reapply_if_active(app, &owner);
+    }
+}
+
 /// Drop the filter if the user has navigated to a different view than the one it was opened on.
 /// Called once per event-loop iteration, catching every navigation path from one place.
 pub fn clear_if_view_changed(app: &mut App) {
