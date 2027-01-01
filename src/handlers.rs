@@ -1308,6 +1308,14 @@ async fn handle_insert_next(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::S
                     c.insert_playlist_next(&pid, &id).await
                 });
             }
+            Some(SearchResultItem::AppItem(item) | SearchResultItem::RadioItem(item)) => {
+                if let Some(src) = item.play_source() {
+                    let name = item.name;
+                    spawn_status(client, tx, next_msg(&name), move |c| async move {
+                        c.playlist_source(&pid, "insert", &src, &name).await
+                    });
+                }
+            }
             _ => {}
         },
         _ => {}
@@ -1351,14 +1359,18 @@ async fn handle_add_to_favorites(
                 spawn_add_to_favorites(client, tx, pid, url, item.name);
             }
         }
-        MainView::Search => {
-            if let Some(SearchResultItem::Track(track)) =
-                app.search_results.get(app.main_selected).cloned()
-            {
+        MainView::Search => match app.search_results.get(app.main_selected).cloned() {
+            Some(SearchResultItem::Track(track)) => {
                 let id = utils::extract_id(track.id.as_ref());
                 spawn_add_to_favorites(client, tx, pid, format!("db:track.id={}", id), track.title);
             }
-        }
+            Some(SearchResultItem::AppItem(item) | SearchResultItem::RadioItem(item))
+                if item.url.is_some() =>
+            {
+                spawn_add_to_favorites(client, tx, pid, item.url.unwrap_or_default(), item.name);
+            }
+            _ => app.status_message = Some("Cannot add this item to favourites".to_string()),
+        },
         _ => {
             app.status_message = Some("Cannot add this item to favourites".to_string());
         }
@@ -2673,7 +2685,11 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
             }
         }
         SearchResultItem::AppItem(item) => {
-            if let Some(cmd) = item.cmd {
+            if item.is_playable() && !item.is_navigable() {
+                if let Some(pid) = app.active_pid() {
+                    play_browse_item(client, pid, item);
+                }
+            } else if let Some(cmd) = item.cmd {
                 let item_id = item.item_id.clone();
                 let pid = app.active_pid().unwrap_or_default();
                 app.app_items = vec![];
@@ -3180,7 +3196,7 @@ fn current_queue_target(app: &App) -> Option<QueueTarget> {
                 id: utils::json_id_to_string(&pl.id),
                 name: pl.name.clone(),
             }),
-            _ => None,
+            SearchResultItem::AppItem(item) | SearchResultItem::RadioItem(item) => url_target(Some(item)),
         },
         _ => None,
     }
@@ -4077,6 +4093,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(x.lms.calls(), calls);
         assert!(calls[0].to_string().contains("http://fm"), "{calls:?}");
+    }
+
+    // Regression: Enter on a track from an app opened it as a menu, and `a` ignored it.
+    #[tokio::test]
+    async fn app_tracks_in_search_results_play_and_queue() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.queue = queue_of(&[1]);
+        x.app.main_view = MainView::Search;
+        let song = json!({"name": "Song", "type": "audio", "url": "app://1", "isaudio": 1, "hasitems": 1});
+        x.app.search_results = vec![SearchResultItem::AppItem(browse_item(song))];
+        assert!(utils::is_main_item_playable(&x.app));
+        handle_main_select(&mut x.app, &x.client, &x.tx).await;
+        x.lms.wait_for_calls(1).await;
+        handle_add_to_queue(&mut x.app, &x.client, &x.tx).await;
+        x.lms.wait_for_calls(2).await;
+        handle_insert_next(&mut x.app, &x.client, &x.tx).await;
+        let calls = x.lms.wait_for_calls(3).await;
+        assert_eq!(x.app.main_view, MainView::Search);
+        let actions: Vec<_> = calls.iter().map(|c| (&c[1][1], &c[1][2])).collect();
+        let url = json!("app://1");
+        assert_eq!(actions, [(&json!("play"), &url), (&json!("add"), &url), (&json!("insert"), &url)]);
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {

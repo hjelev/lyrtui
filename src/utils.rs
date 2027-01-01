@@ -200,11 +200,12 @@ pub fn is_main_item_playable(app: &App) -> bool {
         MainView::Search => app
             .search_results
             .get(app.main_selected)
-            .map(|r| {
-                matches!(
-                    r,
-                    SearchResultItem::Track(_) | SearchResultItem::Playlist(_)
-                )
+            .map(|r| match r {
+                SearchResultItem::Track(_) | SearchResultItem::Playlist(_) => true,
+                SearchResultItem::AppItem(i) | SearchResultItem::RadioItem(i) => {
+                    i.is_playable() && !i.is_navigable()
+                }
+                SearchResultItem::Artist(_) | SearchResultItem::Album(_) => false,
             })
             .unwrap_or(false),
         MainView::AppSearch { .. } => app
