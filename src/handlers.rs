@@ -4027,6 +4027,23 @@ mod tests {
         assert_eq!((x.app.player_volumes["A"], x.app.player_volumes["B"]), (40, 30));
     }
 
+    // Regression: playlists were read from the server's search reply, which never has any.
+    #[tokio::test]
+    async fn search_finds_playlists() {
+        let lms = MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("search") => json!({"tracks_loop": [{"track_id": 5, "track": "Jazz 1"}]}),
+            Some("playlists") => json!({"playlists_loop": [
+                {"id": 1, "playlist": "Evening Jazz"}, {"id": 2, "playlist": "Rock"},
+            ]}),
+            _ => json!({}),
+        })
+        .await;
+        let client = LmsClient::new(lms.url(), None);
+        let (_, _, tracks, playlists) = client.search_library("jazz").await.unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Evening Jazz"]);
+    }
+
     fn queue_of(ids: &[i64]) -> Vec<Track> {
         let mut q: Vec<Track> = ids
             .iter()

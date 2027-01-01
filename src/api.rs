@@ -1042,18 +1042,19 @@ impl LmsClient {
         &self,
         query: &str,
     ) -> Result<(Vec<Artist>, Vec<Album>, Vec<Track>, Vec<Playlist>)> {
+        const LIMIT: usize = 200;
+        let lower = query.to_lowercase();
+        // The server's own search doesn't cover playlists, so they are always matched by name here.
+        let find_playlists = async {
+            let all = self.get_playlists().await.unwrap_or_default();
+            let found = all.into_iter().filter(|p| p.name.to_lowercase().contains(&lower));
+            found.take(LIMIT).collect::<Vec<Playlist>>()
+        };
         // Try FTS (full-text search) command first — fast when the index exists.
-        if let Ok(result) = self
-            .rpc(
-                "",
-                &[
-                    json!("search"),
-                    json!(0),
-                    json!(LIMIT_BROWSE),
-                    json!(format!("term:{}", query)),
-                ],
-            )
-            .await
+        let term = json!(format!("term:{}", query));
+        let params = [json!("search"), json!(0), json!(LIMIT_BROWSE), term];
+        let (found, playlists) = tokio::join!(self.rpc("", &params), find_playlists);
+        if let Ok(result) = found
             && !result.is_null()
         {
             let artists = map_loop(&result, "contributors_loop", |v| {
@@ -1096,30 +1097,17 @@ impl LmsClient {
                 })
             });
 
-            let playlists = map_loop(&result, "playlists_loop", |v| {
-                let name = v["playlist"].as_str()?.to_string();
-                let id = v["playlist_id"].clone();
-                if id.is_null() {
-                    return None;
-                }
-                Some(Playlist { id, name })
-            });
 
             return Ok((artists, albums, tracks, playlists));
         }
 
         // FTS unavailable or returned null — fall back to fetching all items and
-        // filtering by name client-side.  All four fetches run concurrently.
-        let lower = query.to_lowercase();
-        let (art_res, alb_res, trk_res, pls_res) = tokio::join!(
+        // filtering by name client-side.  All three fetches run concurrently.
+        let (art_res, alb_res, trk_res) = tokio::join!(
             self.get_artists(),
             self.get_albums(None),
             self.get_all_tracks(),
-            self.get_playlists(),
         );
-
-        const LIMIT: usize = 200;
-
         let artists: Vec<Artist> = art_res
             .unwrap_or_default()
             .into_iter()
@@ -1154,12 +1142,6 @@ impl LmsClient {
             .take(LIMIT)
             .collect();
 
-        let playlists: Vec<Playlist> = pls_res
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.name.to_lowercase().contains(&lower))
-            .take(LIMIT)
-            .collect();
 
         Ok((artists, albums, tracks, playlists))
     }
