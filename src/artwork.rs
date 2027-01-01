@@ -6,10 +6,10 @@ use ratatui_image::{
 };
 use std::collections::HashMap;
 
-pub(crate) const ART_RADIUS_NORMAL: u32 = 6;
-pub(crate) const ART_RADIUS_FULL: u32 = 2;
+const ART_RADIUS_NORMAL: u32 = 6;
+const ART_RADIUS_FULL: u32 = 2;
 
-pub(crate) fn with_rounded_corners(img: DynamicImage, radius_pct: u32) -> DynamicImage {
+fn with_rounded_corners(img: &DynamicImage, radius_pct: u32) -> DynamicImage {
     let mut rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let r = ((w.min(h) * radius_pct / 100) as f64).max(4.0);
@@ -74,26 +74,34 @@ pub fn encode_thumb_protocol(picker: &Picker, img: DynamicImage) -> StatefulProt
     proto
 }
 
-pub fn create_album_art_protocols(
-    img: &DynamicImage,
-    picker: &mut Picker,
-) -> (Option<StatefulProtocol>, Option<StatefulProtocol>) {
-    (
-        Some(picker.new_resize_protocol(with_rounded_corners(img.clone(), ART_RADIUS_NORMAL))),
-        Some(picker.new_resize_protocol(with_rounded_corners(img.clone(), ART_RADIUS_FULL))),
-    )
+/// The current cover with its corners already rounded, for the Now Playing bar and for Big Art
+/// Mode. Prepared off the UI thread: rounding goes through every pixel.
+#[derive(Debug)]
+pub struct CoverImages {
+    pub normal: DynamicImage,
+    pub full: DynamicImage,
 }
 
-/// Recreate the normal/full album-art protocols from the cached image (if any), forcing the
+impl CoverImages {
+    pub fn new(img: &DynamicImage) -> Self {
+        Self {
+            normal: with_rounded_corners(img, ART_RADIUS_NORMAL),
+            full: with_rounded_corners(img, ART_RADIUS_FULL),
+        }
+    }
+}
+
+/// Recreate the normal/full album-art protocols from the cached cover (if any), forcing the
 /// terminal to retransmit at current dimensions. No-op when no artwork is cached.
 pub fn refresh_album_art(
-    last_artwork_image: &Option<DynamicImage>,
+    cover: &Option<CoverImages>,
     picker: &mut Picker,
     album_art: &mut Option<StatefulProtocol>,
     album_art_full: &mut Option<StatefulProtocol>,
 ) {
-    if let Some(img) = last_artwork_image {
-        (*album_art, *album_art_full) = create_album_art_protocols(img, picker);
+    if let Some(cover) = cover {
+        *album_art = Some(picker.new_resize_protocol(cover.normal.clone()));
+        *album_art_full = Some(picker.new_resize_protocol(cover.full.clone()));
     }
 }
 

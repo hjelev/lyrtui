@@ -214,7 +214,7 @@ where
     }
     let mut album_art: Option<StatefulProtocol> = None;
     let mut album_art_full: Option<StatefulProtocol> = None;
-    let mut last_artwork_image: Option<image::DynamicImage> = None;
+    let mut last_cover: Option<artwork::CoverImages> = None;
     let mut last_artwork_url: Option<String> = None;
     // Backoff state for a failed fetch of `last_artwork_url`: (next attempt at, attempts so far).
     let mut artwork_retry: Option<(Instant, u32)> = None;
@@ -323,7 +323,7 @@ where
         while let Ok(msg) = rx.try_recv() {
             needs_redraw = true;
             match msg {
-                AppMsg::ArtworkDecoded { url, img, art_normal, art_full, accent, dimensions } => {
+                AppMsg::ArtworkDecoded { url, cover, accent, dimensions } => {
                     // A fetch for a track we have since skipped past: don't show its art.
                     if last_artwork_url.as_deref() != Some(url.as_str()) {
                         continue;
@@ -333,9 +333,8 @@ where
                         app.accent_color = Some(c);
                     }
                     app.art_image_size = Some(dimensions);
-                    album_art = Some(picker.new_resize_protocol(art_normal));
-                    album_art_full = Some(picker.new_resize_protocol(art_full));
-                    last_artwork_image = Some(img);
+                    last_cover = Some(cover);
+                    artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
                 }
                 AppMsg::ThumbnailLoaded(url, img, proto) => {
                     pending_thumbs.remove(&url);
@@ -392,7 +391,7 @@ where
             last_artwork_url = current_url.clone();
             artwork_retry = None;
             album_art = None;
-            last_artwork_image = None;
+            last_cover = None;
             // Only clear the image size when the new track has no artwork — if artwork is
             // coming, keep the old dimensions so the layout doesn't jump during the fetch.
             if current_url.is_none() {
@@ -490,12 +489,7 @@ where
                     handlers::handle_config_key(&mut app, key, &mut cfg, &client, &tx);
                     if cfg.image_protocol != prev_protocol {
                         artwork::apply_image_protocol(&mut picker, &cfg.image_protocol, auto_protocol);
-                        artwork::refresh_album_art(
-                            &last_artwork_image,
-                            &mut picker,
-                            &mut album_art,
-                            &mut album_art_full,
-                        );
+                        artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
                         thumbnails = artwork::rebuild_all_thumbnails(&thumbnail_images, &mut picker);
                     }
                 } else if app.sync_modal.is_some() {
@@ -581,12 +575,7 @@ where
                             let _ = cfg.save();
                             // Render area size changes between modes; recreate protocol so the
                             // image is retransmitted at the correct dimensions.
-                            artwork::refresh_album_art(
-                                &last_artwork_image,
-                                &mut picker,
-                                &mut album_art,
-                                &mut album_art_full,
-                            );
+                            artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
                         }
                     }
                 }
@@ -633,12 +622,7 @@ where
                     thumbnails.insert(url, picker.new_resize_protocol(img.clone()));
                 }
             }
-            artwork::refresh_album_art(
-                &last_artwork_image,
-                &mut picker,
-                &mut album_art,
-                &mut album_art_full,
-            );
+            artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
             needs_redraw = true;
         }
 

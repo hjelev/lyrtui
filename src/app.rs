@@ -834,9 +834,7 @@ pub enum AppMsg {
     DstmProvidersLoaded(Vec<DstmProvider>),
     ArtworkDecoded {
         url: String, // the artwork URL this image was fetched for
-        img: image::DynamicImage,
-        art_normal: image::DynamicImage, // with_rounded_corners pre-applied
-        art_full: image::DynamicImage,   // with_rounded_corners pre-applied
+        cover: crate::artwork::CoverImages,
         accent: Option<[u8; 3]>,
         dimensions: (u32, u32),
     },

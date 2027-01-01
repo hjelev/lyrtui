@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chinese, Japanese and Korean titles were shown as blank
 - The last line of the Help screen could not be scrolled to; Help also lists the `m` (mute) key now
 - Startup always waited two seconds for server discovery; it now continues as soon as your server answers
+- A short freeze, longer with large covers, each time a dialog or menu closed
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 
