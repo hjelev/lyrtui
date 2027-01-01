@@ -4120,28 +4120,7 @@ pub fn compute_config_modal_button_rects(area: Rect, n_servers: usize) -> (Rect,
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Draw one whole frame.
-    fn render(app: &App, area: Rect) -> ratatui::buffer::Buffer {
-        let backend = ratatui::backend::TestBackend::new(area.width, area.height);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        let (mut side, mut main) = (ListState::default(), ListState::default());
-        terminal
-            .draw(|f| {
-                draw(f, app, None, None, &mut side, &mut main, &mut HashMap::new(), "host", 9000)
-            })
-            .unwrap();
-        terminal.backend().buffer().clone()
-    }
-
-    /// Where `needle` is drawn, as (column, row) of its first cell.
-    fn find(frame: &ratatui::buffer::Buffer, needle: &str) -> Option<(u16, u16)> {
-        let (w, h) = (frame.area.width, frame.area.height);
-        (0..h).find_map(|y| {
-            let cells: Vec<&str> = (0..w).map(|x| frame[(x, y)].symbol()).collect();
-            (0..w).find(|&x| cells[x as usize..].concat().starts_with(needle)).map(|x| (x, y))
-        })
-    }
+    use crate::test_util::{find, render};
 
     fn connected_app() -> App {
         let mut app = App::new(None);

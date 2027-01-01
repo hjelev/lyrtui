@@ -1,5 +1,8 @@
 //! Test-only helpers shared by the unit tests.
 
+use crate::{app::App, ui};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, layout::Rect, widgets::ListState};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -117,4 +120,26 @@ async fn serve(
         body
     );
     let _ = stream.write_all(reply.as_bytes()).await;
+}
+
+/// Draw one whole frame.
+pub fn render(app: &App, area: Rect) -> Buffer {
+    let backend = TestBackend::new(area.width, area.height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let (mut side, mut main) = (ListState::default(), ListState::default());
+    terminal
+        .draw(|f| {
+            ui::draw(f, app, None, None, &mut side, &mut main, &mut HashMap::new(), "host", 9000)
+        })
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// Where `needle` is drawn, as (column, row) of its first cell.
+pub fn find(frame: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    let (w, h) = (frame.area.width, frame.area.height);
+    (0..h).find_map(|y| {
+        let cells: Vec<&str> = (0..w).map(|x| frame[(x, y)].symbol()).collect();
+        (0..w).find(|&x| cells[x as usize..].concat().starts_with(needle)).map(|x| (x, y))
+    })
 }

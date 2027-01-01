@@ -49,10 +49,9 @@ fn map_control_button_to_action(btn_idx: usize) -> Action {
     }
 }
 
-fn is_double_click(last: &Option<(Instant, usize)>, idx: usize) -> bool {
-    last.as_ref()
-        .map(|(t, i)| *i == idx && t.elapsed().as_millis() < 500)
-        .unwrap_or(false)
+/// Whether a click on screen row `row` follows closely on `last`, a click on a list item.
+fn is_double_click(last: &Option<(Instant, u16)>, row: u16) -> bool {
+    last.is_some_and(|(t, r)| r == row && t.elapsed().as_millis() < 500)
 }
 
 /// Spawn `op`, and on `Ok` send `ok_msg` as a transient status message. Collapses the
@@ -167,20 +166,25 @@ fn cycle_search_scope(
         (idx + 3) % 4
     }]
     .clone();
-    if !app.search_query.is_empty() {
-        app.search_results = vec![];
-        app.main_selected = 0;
-        let player_id = app.active_pid().unwrap_or_default();
-        background::trigger_search(
-            app.search_query.clone(),
-            app.search_scope.clone(),
-            app.app_services.clone(),
-            app.radio_services.clone(),
-            player_id,
-            client.clone(),
-            ListTx::new(app, ListKind::Search, tx),
-        );
+    run_search(app, client, tx);
+}
+
+/// Run the global search for the current query and scope. Does nothing without a query.
+fn run_search(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    if app.search_query.is_empty() {
+        return;
     }
+    app.search_results = vec![];
+    app.main_selected = 0;
+    background::trigger_search(
+        app.search_query.clone(),
+        app.search_scope.clone(),
+        app.app_services.clone(),
+        app.radio_services.clone(),
+        app.active_pid().unwrap_or_default(),
+        client.clone(),
+        ListTx::new(app, ListKind::Search, tx),
+    );
 }
 
 fn help_max_scroll(app: &App) -> u16 {
@@ -497,7 +501,7 @@ pub async fn handle_mouse_event(
     terminal_area: Rect,
     sidebar_state: &ListState,
     main_state: &ListState,
-    last_main_click: &mut Option<(Instant, usize)>,
+    last_main_click: &mut Option<(Instant, u16)>,
     cfg: &mut config::Config,
 ) {
     let (sidebar_area, main_area) = ui::compute_areas(terminal_area, app.status_height);
@@ -526,6 +530,15 @@ pub async fn handle_mouse_event(
         return;
     }
     if app.context_menu.is_some() {
+        // The first click of a double-click opened this menu: play the item instead.
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && is_double_click(last_main_click, row)
+        {
+            *last_main_click = None;
+            app.context_menu = None;
+            handle_main_select(app, client, tx).await;
+            return;
+        }
         handle_context_menu_mouse(app, mouse, client, tx, terminal_area).await;
         return;
     }
@@ -728,45 +741,44 @@ pub async fn handle_mouse_event(
                     if point_in(col, row, tab_rect) {
                         if let Some(scope) =
                             ui::search_scope_at_col(col, tab_rect, app.use_nerd_icons)
+                            && scope != app.search_scope
                         {
                             app.search_scope = scope;
+                            run_search(app, client, tx);
                         }
                         return;
                     }
-                    // Results start after border(1) + input(3) + tab(1) = 5 rows from main_area.y
-                    let results_top = main_area.y + 5;
-                    if let Some(idx) =
-                        list_index_at_row(row, results_top, inner_bot, main_state.offset(), 2)
-                        && idx < app.search_results.len()
-                    {
-                        let is_double = is_double_click(last_main_click, idx);
-                        *last_main_click = Some((Instant::now(), idx));
-                        app.main_selected = idx;
-                        if is_double || !utils::is_main_item_playable(app) {
-                            handle_action(app, Action::Select, client, tx, vol_sync_tx).await;
-                        } else {
-                            let (add, replace) = utils::compute_parent_labels(app);
-                            app.context_menu = Some(ContextMenu::new(add, replace));
-                        }
-                    }
+                }
+                if matches!(app.main_view, MainView::AppSearch { .. })
+                    && point_in(col, row, ui::compute_search_panel_rects(main_area).0)
+                {
+                    app.app_search_input_active = true;
                     return;
                 }
 
+                // The search views have rows of their own above the results: the input box, and the
+                // tab bar in the global search.
+                let list_top = match app.main_view {
+                    MainView::Search => inner_top + 4,
+                    MainView::AppSearch { .. } => inner_top + 3,
+                    _ => inner_top,
+                };
                 let row_h = if utils::uses_two_row_layout(&app.main_view) {
                     2
                 } else {
                     1
                 };
                 if let Some(idx) =
-                    list_index_at_row(row, inner_top, inner_bot, main_state.offset(), row_h)
+                    list_index_at_row(row, list_top, inner_bot, main_state.offset(), row_h)
                     && idx < utils::main_list_len(app)
                 {
-                    let is_double = is_double_click(last_main_click, idx);
-                    *last_main_click = Some((Instant::now(), idx));
-
+                    *last_main_click = Some((Instant::now(), row));
                     app.main_selected = idx;
+                    // Keys go to the results from here on, not to the search box.
+                    app.search_input_active = false;
+                    app.app_search_input_active = false;
 
-                    if is_double || !utils::is_main_item_playable(app) {
+                    if !utils::is_main_item_playable(app) {
                         handle_action(app, Action::Select, client, tx, vol_sync_tx).await;
                     } else {
                         let (add, replace) = utils::compute_parent_labels(app);
@@ -3476,18 +3488,7 @@ pub async fn handle_search_input_key(
     match key.code {
         KeyCode::Enter => {
             if !app.search_query.is_empty() {
-                app.search_results = vec![];
-                app.main_selected = 0;
-                let player_id = app.active_pid().unwrap_or_default();
-                background::trigger_search(
-                    app.search_query.clone(),
-                    app.search_scope.clone(),
-                    app.app_services.clone(),
-                    app.radio_services.clone(),
-                    player_id,
-                    client.clone(),
-                    ListTx::new(app, ListKind::Search, tx),
-                );
+                run_search(app, client, tx);
                 app.search_input_active = false;
                 app.search_cursor_pos = 0;
             }
@@ -3553,7 +3554,7 @@ mod tests {
     use super::*;
     use crate::api::Player;
     use crate::app::ConfigModal;
-    use crate::test_util::MockLms;
+    use crate::test_util::{MockLms, find, render};
     use crossterm::event::KeyModifiers;
     use serde_json::json;
 
@@ -4100,6 +4101,57 @@ mod tests {
         let actions: Vec<_> = calls.iter().map(|c| (&c[1][1], &c[1][2])).collect();
         let url = json!("app://1");
         assert_eq!(actions, [(&json!("play"), &url), (&json!("add"), &url), (&json!("insert"), &url)]);
+    }
+
+    impl Ctx {
+        /// The cell where `text` is drawn.
+        fn locate(&self, text: &str) -> (u16, u16) {
+            find(&render(&self.app, Rect::new(0, 0, 120, 50)), text).expect(text)
+        }
+
+        async fn click(&mut self, (column, row): (u16, u16), last: &mut Option<(Instant, u16)>) {
+            let (vol, _vol_rx) = mpsc::channel(8);
+            let area = Rect::new(0, 0, 120, 50);
+            let kind = MouseEventKind::Down(MouseButton::Left);
+            let click = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+            let (side, main) = (ListState::default(), ListState::default());
+            handle_mouse_event(
+                &mut self.app, click, &self.client, &self.tx, &vol, area, &side, &main, last, &mut self.cfg,
+            )
+            .await;
+        }
+    }
+
+    // Regression: clicks in an app's search ignored the input box above the results and the height
+    // of a row, so they landed on a result further down.
+    #[tokio::test]
+    async fn app_search_clicks_hit_the_row_under_the_mouse() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::AppSearch { cmd: "app".into(), item_id: None };
+        x.app.app_search_results = (0..5)
+            .map(|i| browse_item(json!({"name": format!("song{i}"), "type": "audio", "url": "u", "isaudio": 1})))
+            .collect();
+        x.app.app_search_input_active = true;
+        let song2 = x.locate("song2");
+        x.click(song2, &mut None).await;
+        assert_eq!(x.app.main_selected, 2);
+        assert!(x.app.context_menu.take().is_some() && !x.app.app_search_input_active);
+    }
+
+    // Regression: the menu opened by the first click swallowed the second one.
+    #[tokio::test]
+    async fn double_click_plays_a_track() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Radio;
+        x.app.radio_items =
+            vec![browse_item(json!({"name": "Jazz FM", "type": "audio", "url": "http://fm", "isaudio": 1}))];
+        let (mut last, station) = (None, x.locate("Jazz FM"));
+        x.click(station, &mut last).await;
+        assert!(x.app.context_menu.is_some());
+        x.click(station, &mut last).await;
+        assert!(x.app.context_menu.is_none());
+        let calls = x.lms.wait_for_calls(1).await;
+        assert!(calls[0].to_string().contains("http://fm"), "{calls:?}");
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {

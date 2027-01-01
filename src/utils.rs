@@ -170,7 +170,6 @@ pub fn uses_two_row_layout(view: &MainView) -> bool {
             | MainView::MyMusic
             | MainView::RandomMix
             | MainView::DontStopTheMusic
-            | MainView::AppSearch { .. }
     )
 }
 

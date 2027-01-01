@@ -215,7 +215,7 @@ where
     let mut artwork_retry: Option<(Instant, u32)> = None;
     let mut sidebar_state = ListState::default();
     let mut main_state = ListState::default();
-    let mut last_main_click: Option<(Instant, usize)> = None;
+    let mut last_main_click: Option<(Instant, u16)> = None;
     let mut thumbnails: HashMap<String, StatefulProtocol> = HashMap::new();
     let mut thumbnail_images: HashMap<String, image::DynamicImage> = HashMap::new();
     let mut pending_thumbs: HashSet<String> = HashSet::new();
