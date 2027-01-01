@@ -848,7 +848,7 @@ pub enum AppMsg {
     ArtworkFetchFailed(String),                   // url — schedules a backoff retry
     ArtistArtworkResolved(String, Option<String>), // artist_id, resolved cover url (None = no art)
     FolderArtworkResolved(u32, Option<String>),    // folder_id, resolved cover url (None = no art)
-    PlayerVolumesLoaded(HashMap<String, u8>),
+    PlayerVolumesLoaded(HashMap<String, i16>), // negative: muted, with the level to return to
     PlayerSyncGroupsLoaded(HashMap<String, Vec<String>>),
     StatusMsg(String),
     ClearStatusMsg(u64),

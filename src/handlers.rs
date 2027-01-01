@@ -1366,8 +1366,18 @@ async fn handle_add_to_favorites(
 }
 
 fn toggle_mute_player(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>, pid: &str) {
+    let mute = app.player_volumes.get(pid).is_some_and(|&v| v > 0);
+    set_muted(app, vol_sync_tx, pid, mute);
+}
+
+/// Mute `pid`, or bring it back to the level it had (50 when that isn't known). Does nothing if it
+/// is in that state already.
+fn set_muted(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>, pid: &str, mute: bool) {
     let current = app.player_volumes.get(pid).copied().unwrap_or(0);
-    let new_vol = if current > 0 {
+    if mute == (current == 0) {
+        return;
+    }
+    let new_vol = if mute {
         app.muted_volumes.insert(pid.to_string(), current);
         0u8
     } else {
@@ -1384,10 +1394,14 @@ fn toggle_mute_player(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>, p
     }
 }
 
-/// Mute/unmute every known player.
+/// Mute every player if any can be heard, otherwise unmute them all. Players whose volume hasn't
+/// been reported yet are left alone.
 fn toggle_mute_all(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>) {
-    for pid in app.player_ids() {
-        toggle_mute_player(app, vol_sync_tx, &pid);
+    let mut pids = app.player_ids();
+    pids.retain(|pid| app.player_volumes.contains_key(pid));
+    let mute = pids.iter().any(|pid| app.player_volumes[pid] > 0);
+    for pid in pids {
+        set_muted(app, vol_sync_tx, &pid, mute);
     }
 }
 
@@ -3997,6 +4011,20 @@ mod tests {
         x.app.main_selected = 1; // a queue row, not player B
         handle_action(&mut x.app, Action::VolumeUp, &x.client, &x.tx, &vol).await;
         assert_eq!(x.app.player_volumes["B"], 40);
+    }
+
+    // Regression: each player was toggled on its own, so with one of them muted, "mute all"
+    // swapped who could be heard.
+    #[tokio::test]
+    async fn mute_all_moves_every_player_the_same_way() {
+        let (vol, _vol_rx) = mpsc::channel(8);
+        let mut x = ctx(&["A", "B"], "A").await;
+        x.app.player_volumes = [("A".to_string(), 40), ("B".to_string(), 0)].into();
+        x.app.muted_volumes.insert("B".into(), 30);
+        toggle_mute_all(&mut x.app, &vol);
+        assert_eq!((x.app.player_volumes["A"], x.app.player_volumes["B"]), (0, 0));
+        toggle_mute_all(&mut x.app, &vol);
+        assert_eq!((x.app.player_volumes["A"], x.app.player_volumes["B"]), (40, 30));
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {

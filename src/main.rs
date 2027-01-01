@@ -805,7 +805,10 @@ async fn handle_msg(
                 .retain(|_, t| now.duration_since(*t).as_secs() < 3);
             for (pid, vol) in volumes {
                 if !app.volume_pending.contains_key(&pid) {
-                    app.player_volumes.insert(pid, vol);
+                    if vol < 0 {
+                        app.muted_volumes.insert(pid.clone(), vol.unsigned_abs() as u8);
+                    }
+                    app.player_volumes.insert(pid, vol.max(0) as u8);
                 }
             }
         }

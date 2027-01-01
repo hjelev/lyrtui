@@ -601,12 +601,13 @@ impl LmsClient {
             .await
     }
 
-    /// Fetch volume and sync-group info for a player in a single RPC call.
-    pub async fn get_player_status_info(&self, player_id: &str) -> Result<(u8, Vec<String>)> {
+    /// Fetch volume and sync-group info for a player in a single RPC call. A negative volume means
+    /// the player was muted at that level (e.g. from the web UI or a remote).
+    pub async fn get_player_status_info(&self, player_id: &str) -> Result<(i16, Vec<String>)> {
         let result = self
             .rpc(player_id, &[json!("status"), json!("-"), json!(0)])
             .await?;
-        let volume = result["mixer volume"].as_f64().unwrap_or(0.0) as u8;
+        let volume = result["mixer volume"].as_f64().unwrap_or(0.0).clamp(-100.0, 100.0) as i16;
         let mut ids = vec![];
         if let Some(master) = result["sync_master"]
             .as_str()
