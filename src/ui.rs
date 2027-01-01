@@ -631,6 +631,37 @@ pub fn draw(
     if let Some(dialog) = &app.save_queue {
         draw_save_queue(f, app, dialog, area);
     }
+
+    if app.light_background {
+        darken_pale_text(f.buffer_mut());
+    }
+}
+
+/// The colours are chosen for dark terminals. On a light one, darken the text that has no background
+/// of its own until it is readable, keeping its hue.
+fn darken_pale_text(buf: &mut ratatui::buffer::Buffer) {
+    const MIN_CONTRAST: f64 = 5.0; // against white; most light themes are a little darker
+    // Pictures (block characters, Kitty's placeholder) and the round ends of pills, whose colour
+    // has to match their neighbour's.
+    let is_text = |symbol: &str| {
+        !symbol.starts_with(|c| matches!(c, ' ' | '\u{2580}'..='\u{259F}' | '\u{E0B0}'..='\u{E0BF}' | '\u{10EEEE}' | '\u{1b}'))
+    };
+    for cell in buf.content.iter_mut().filter(|c| c.bg == Color::Reset && is_text(c.symbol())) {
+        let (r, g, b) = match cell.fg {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Yellow => (200, 150, 0),
+            Color::Gray => (130, 130, 130),
+            Color::Green => (0, 150, 0),
+            _ => continue,
+        };
+        let contrast = |k: f64| {
+            let lum = |v: u8| (v as f64 * k / 255.0).powf(2.2);
+            1.05 / (0.2126 * lum(r) + 0.7152 * lum(g) + 0.0722 * lum(b) + 0.05)
+        };
+        let k = (0..=20).map(|i| 1.0 - i as f64 / 20.0).find(|&k| contrast(k) >= MIN_CONTRAST).unwrap_or(0.0);
+        let scale = |v: u8| (v as f64 * k) as u8;
+        cell.fg = Color::Rgb(scale(r), scale(g), scale(b));
+    }
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
@@ -1095,6 +1126,11 @@ fn render_two_row_view(
     );
 }
 
+fn artist_and_album(t: &Track) -> String {
+    let known = [&t.artist, &t.album].into_iter().filter_map(|s| s.as_deref().filter(|s| !s.is_empty()));
+    known.collect::<Vec<_>>().join(" — ")
+}
+
 /// "12 albums" for an artist, or `unknown` until the count has arrived.
 fn album_count(app: &App, artist_id: &serde_json::Value, unknown: &str) -> String {
     match app.artist_album_counts.get(&utils::json_id_to_string(artist_id)) {
@@ -1190,7 +1226,7 @@ fn draw_library(
                         if app.use_nerd_icons { "\u{F001} " } else { "▶ " },
                         focus_border_color(app.effective_accent()),
                         Some(crate::utils::music_image_url(base, item.id, "cover.jpg")),
-                        String::new(),
+                        item.track.as_deref().map(artist_and_album).unwrap_or_default(),
                         item.duration.map(format_duration),
                     ),
                     FolderItemType::Folder => (
@@ -1235,7 +1271,14 @@ fn draw_library(
                         "cover.jpg",
                     )),
                     line1: nerd_line(app, "\u{F0C9} ", p.name.clone()), // nf-fa-list
-                    line2: Line::from(Span::styled("playlist", Style::default().fg(mid))),
+                    line2: Line::from(Span::styled(
+                        match app.playlist_track_counts.get(&utils::json_id_to_string(&p.id)) {
+                            Some(Some(1)) => "1 song".to_string(),
+                            Some(Some(n)) => format!("{n} songs"),
+                            _ => "playlist".to_string(),
+                        },
+                        Style::default().fg(mid),
+                    )),
                     duration: None,
                 }
             }, app.is_loading(), state, thumbnails);
@@ -1872,11 +1915,7 @@ fn draw_search(
                 "▶ ",
                 focus_border_color(accent),
                 t.title.clone(),
-                [&t.artist, &t.album]
-                    .into_iter()
-                    .filter_map(|s| s.as_deref().filter(|s| !s.is_empty()))
-                    .collect::<Vec<_>>()
-                    .join(" — "),
+                artist_and_album(t),
                 t.duration.map(format_duration),
                 mid,
             ),
@@ -1927,6 +1966,15 @@ fn draw_search(
     );
 }
 
+/// " Spotty Search ", after the app being searched. Its level is the one below the list of apps.
+fn app_search_title(app: &App) -> String {
+    let name = match &app.app_nav_stack[..] {
+        [_, level, ..] => &level.title,
+        _ => &app.app_title,
+    };
+    format!(" {} Search ", fit_title(name, 40))
+}
+
 fn draw_app_search(
     f: &mut Frame,
     app: &App,
@@ -1944,7 +1992,8 @@ fn draw_app_search(
     } else {
         Style::default().fg(unfocus_border_color(raw_accent))
     };
-    let block = styled_block(" Spotify Search ", border_style, accent);
+    let title = app_search_title(app);
+    let block = styled_block(&title, border_style, accent);
     let inner = render_bordered_panel(f, block, area);
 
     let chunks = Layout::default()
@@ -4484,6 +4533,38 @@ mod tests {
         .unwrap();
         let frame = render(&app, area);
         assert!(find(&frame, "Ann · 1994").is_some() && find(&frame, "Bob ·").is_none());
+    }
+
+    #[test]
+    fn a_light_terminal_gets_dark_text() {
+        let mut app = playing_app("Kitchen");
+        app.light_background = true;
+        for accent in [None, Some([250, 240, 90]), Some([237, 69, 81]), Some([90, 200, 250])] {
+            app.accent_color = accent;
+            for view in [MainView::MyMusic, MainView::Help, MainView::Players] {
+                app.main_view = view;
+                let frame = render(&app, Rect::new(0, 0, 120, 50));
+                for cell in frame.content.iter().filter(|c| c.bg == Color::Reset) {
+                    if matches!(cell.fg, Color::Rgb(..)) && cell.symbol().starts_with(|c: char| c.is_alphanumeric()) {
+                        let ratio = contrast(cell.fg, Color::Rgb(255, 255, 255));
+                        assert!(ratio >= 4.5, "{accent:?} {:?} {ratio:.1}", cell.symbol());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_search_is_titled_after_the_app() {
+        let mut app = connected_app();
+        app.main_view = MainView::AppSearch { cmd: "qobuz".into(), item_id: None };
+        app.app_title = "Qobuz".into();
+        let area = Rect::new(0, 0, 100, 40);
+        assert!(find(&render(&app, area), " Qobuz Search ").is_some());
+        let level = |title: &str| crate::app::RadioNav { title: title.into(), items: vec![], selected: 0, search: None };
+        app.app_nav_stack = vec![level("Apps"), level("Qobuz")];
+        app.app_title = "Discover".into();
+        assert!(find(&render(&app, area), " Qobuz Search ").is_some());
     }
 
     // White text can't be seen on a light theme.

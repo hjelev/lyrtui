@@ -133,6 +133,17 @@ Config file: ~/.config/lyrtui/config.toml
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    // Before the picker: its query, left unanswered, goes on reading the keyboard and would take
+    // the answer to this one.
+    let light_background = match cfg.theme.as_str() {
+        "light" => true,
+        "dark" => false,
+        _ => {
+            let mut options = terminal_colorsaurus::QueryOptions::default();
+            options.timeout = Duration::from_millis(500);
+            matches!(terminal_colorsaurus::theme_mode(options), Ok(terminal_colorsaurus::ThemeMode::Light))
+        }
+    };
     // Picker must be created after EnterAlternateScreen, before reading events.
     let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     // Konsole supports kitty graphics but its DA responses don't trigger from_query_stdio's
@@ -151,7 +162,7 @@ Config file: ~/.config/lyrtui/config.toml
 
     let mut events = EventReader::default();
     let input = |tick: Duration, wake: &dyn Fn() -> bool| events.poll_event(tick, wake);
-    let result = run(&mut terminal, client, cfg, picker, auto_protocol, input).await;
+    let result = run(&mut terminal, client, cfg, picker, auto_protocol, light_background, input).await;
 
     restore_terminal()?;
     result
@@ -186,6 +197,7 @@ async fn run<B: Backend>(
     cfg: config::Config,
     mut picker: Picker,
     auto_protocol: ratatui_image::picker::ProtocolType,
+    light_background: bool,
     mut next_input: impl FnMut(Duration, &dyn Fn() -> bool) -> Result<InputEvent>,
 ) -> Result<()>
 where
@@ -196,6 +208,7 @@ where
     let (vol_sync_tx, mut vol_sync_rx) = mpsc::channel::<(String, u8)>(32);
     let mut app = App::new(cfg.default_player.clone());
     app.apply_config(&cfg);
+    app.light_background = light_background;
     if app.full_art_mode {
         app.focus_sidebar = false;
     }
@@ -231,6 +244,7 @@ where
     let mut pending_artist_art: HashSet<String> = HashSet::new();
     // Folder ids whose representative cover art is currently being resolved.
     let mut pending_folder_art: HashSet<u32> = HashSet::new();
+    let mut pending_playlists: HashSet<String> = HashSet::new();
 
     // Background: server health + player list polling
     {
@@ -372,6 +386,10 @@ where
                     // Cache `None` too, so an artist with no resolvable art is not re-queried.
                     app.artist_artwork.insert(artist_id, url);
                 }
+                AppMsg::PlaylistCounted(id, count) => {
+                    pending_playlists.remove(&id);
+                    app.playlist_track_counts.insert(id, count);
+                }
                 AppMsg::FolderArtworkResolved(folder_id, url, items) => {
                     pending_folder_art.remove(&folder_id);
                     if let Some(n) = items {
@@ -447,6 +465,7 @@ where
         for idx in utils::thumb_range(term_h, &main_state, &app) {
             background::resolve_artist_art(&app, idx, &mut pending_artist_art, &client, &tx);
             background::resolve_folder_art(&app, idx, &mut pending_folder_art, &client, &tx);
+            background::resolve_playlist_count(&app, idx, &mut pending_playlists, &client, &tx);
         }
 
         // Request thumbnails for currently visible items
@@ -733,7 +752,9 @@ async fn handle_msg(
             app.album_artists = a;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::AlbumArtists));
         }
+        AppMsg::AlbumFound(from, id) => handlers::album_found(app, client, tx, from, id),
         AppMsg::PlaylistsLoaded(p) => {
+            app.playlist_track_counts.clear(); // they may have changed too
             app.playlists = p;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::Playlists));
         }
@@ -850,6 +871,7 @@ async fn handle_msg(
         | AppMsg::ThumbnailFailed(_)
         | AppMsg::ArtworkFetchFailed(_)
         | AppMsg::ArtistArtworkResolved(..)
+        | AppMsg::PlaylistCounted(..)
         | AppMsg::FolderArtworkResolved(..) => {
             // handled inline in the event loop
         }
@@ -901,7 +923,7 @@ mod tests {
             assert!(has_messages());
             Ok(InputEvent::Tick)
         };
-        run(&mut terminal, client, cfg, picker, protocol, input).await.unwrap();
+        run(&mut terminal, client, cfg, picker, protocol, false, input).await.unwrap();
 
         let screen = screen(&terminal);
         assert!(!screen.contains("Reconnecting to Lyrion server"), "stale frame: {screen}");

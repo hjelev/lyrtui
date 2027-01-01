@@ -29,6 +29,13 @@ pub struct Config {
     pub accent_lightness: u8,
     #[serde(default = "default_image_protocol")]
     pub image_protocol: String,
+    /// "light" or "dark" terminal background; anything else detects it.
+    #[serde(default = "default_theme")]
+    pub theme: String,
+}
+
+fn default_theme() -> String {
+    "auto".to_string()
 }
 
 fn default_host() -> String {
@@ -71,6 +78,7 @@ impl Default for Config {
             disable_auto_colors: false,
             accent_lightness: default_accent_lightness(),
             image_protocol: default_image_protocol(),
+            theme: default_theme(),
         }
     }
 }

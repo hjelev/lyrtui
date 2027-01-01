@@ -47,7 +47,7 @@ Browse and search your music library, internet radio, and installed streaming ap
 - Browse and play internet radio via Lyrion's radio services (TuneIn, etc.) with full hierarchical navigation
 - Browse and play installed Lyrion apps (Spotify, Deezer, Bandcamp, Podcasts, etc.) with the same hierarchical navigation — shows a **Loading...** indicator while fetching remote content so navigation never blocks
 - View, jump to and reorder (`J` / `K`) items in the playback queue, and save it as a playlist (`w`)
-- **Go to album / artist** (`o` / `O`, or from the action menu) of the selected song, or of the playing one
+- **Go to album / artist** (`o` / `O`, or from the action menu) of the selected song, or of the playing one. For streams they are looked up in your library by name
 - **Jump to a letter** (`g`, then the letter) in long lists
 - **Sleep timer** (`z`) for the active player
 - Select and switch between multiple players; toggle player power on/off
@@ -212,6 +212,7 @@ full_art_mode = false        # start in big art mode
 disable_auto_colors = false  # disable adaptive theme colors extracted from album art
 username = ""                # optional: LMS HTTP basic auth username
 password = ""                # optional: LMS HTTP basic auth password
+theme = "auto"               # terminal background: "light", "dark", or "auto" (detect it at startup)
 image_protocol = ""          # override image protocol: "kitty", "sixel", "iterm2", "halfblocks", or "" (auto-detect)
 ```
 

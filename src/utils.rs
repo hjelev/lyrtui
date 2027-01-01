@@ -402,7 +402,7 @@ mod tests {
     use serde_json::json;
 
     fn folder(id: u32, t: FolderItemType) -> FolderItem {
-        FolderItem { id, filename: format!("f{id}"), item_type: t, duration: None, url: None }
+        FolderItem { id, filename: format!("f{id}"), item_type: t, duration: None, url: None, track: None }
     }
 
     #[test]

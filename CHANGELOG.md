@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - On terminals with fewer than 30 rows, the Now Playing bar is compact and leaves more room for the list
-- Artists show how many albums they have, albums their year and folders how many items they contain
+- Artists show how many albums they have, albums their year, folders and playlists how many items they contain, and songs in folders their artist and album
 - The action menu is titled with the selected item
 - The bottom line lists the keys that work in the current view and always fits the terminal
 - `PgUp` / `PgDn` move by what is on screen instead of always 10 items
@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The second line of the selected row was almost invisible
 - Albums and songs found by the search were listed without their artist
-- Plain text was white, and so invisible on light terminal themes
+- Text was white or pale on light terminal themes. The background is detected at startup; `theme = "light"` or `"dark"` in the config file overrides that
+- The search inside any app was titled "Spotify Search"
 - Errors were shown in green like successes, and not at all in Big Art Mode
 - Playback, seek, volume, power and sync commands that failed gave no sign of it
 - The help screen was cut off on most terminals and missed several keys

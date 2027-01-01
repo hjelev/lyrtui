@@ -1282,12 +1282,20 @@ fn open_action_menu(app: &mut App) {
 struct Origin {
     album: Option<String>,
     artist: Option<String>,
+    /// For streams, which have no ids: the names to look for in the library.
+    album_name: String,
+    artist_name: String,
 }
 
 impl Origin {
     fn of(track: &Track) -> Self {
         let id = |v: &Option<serde_json::Value>| v.as_ref().and_then(utils::json_id_to_opt_string);
-        Self { album: id(&track.album_id), artist: id(&track.artist_id) }
+        Self {
+            album: id(&track.album_id),
+            artist: id(&track.artist_id),
+            album_name: track.album.clone().unwrap_or_default(),
+            artist_name: track.artist.clone().unwrap_or_default(),
+        }
     }
 }
 
@@ -1296,12 +1304,26 @@ fn selected_origin(app: &App) -> Origin {
     let album = |a: &crate::api::Album| Origin {
         album: utils::json_id_to_opt_string(&a.id),
         artist: a.artist_id.as_ref().and_then(utils::json_id_to_opt_string),
+        ..Origin::default()
+    };
+    // The song changes while a stream plays, which only the Now Playing data follows.
+    let playing_pos = app.now_playing.as_ref().and_then(|np| np.playlist_cur_index);
+    let queued = |row: usize| {
+        let track = app.queue.get(row)?;
+        let mut origin = Origin::of(track);
+        if let Some(np) = &app.now_playing
+            && playing_pos == Some(utils::server_pos(&app.queue, row))
+        {
+            origin.album_name = np.album.clone();
+            origin.artist_name = np.artist.clone();
+        }
+        Some(origin)
     };
     let row = app.main_selected;
     let selected = if app.focus_sidebar {
         None
     } else if app.full_art_mode || app.main_view == MainView::Queue {
-        app.queue.get(row).map(Origin::of)
+        queued(row)
     } else if let Some(albums) = app.view_albums() {
         albums.get(row).map(album)
     } else if matches!(app.main_view, MainView::Library(LibraryView::Tracks { .. })) {
@@ -1312,16 +1334,33 @@ fn selected_origin(app: &App) -> Origin {
             Some(SearchResultItem::Album(a)) => Some(album(a)),
             _ => None,
         }
+    } else if let Some(track) = selected_folder_track(app) {
+        Some(Origin::of(track))
     } else if utils::is_main_item_playable(app) {
-        Some(Origin::default()) // a stream or file: the server doesn't say where it belongs
+        Some(Origin::default()) // a stream: the server doesn't say where it belongs
     } else {
         None
     };
     selected.unwrap_or_else(|| {
-        let playing = app.now_playing.as_ref().and_then(|np| np.playlist_cur_index);
-        let row = playing.and_then(|pos| utils::row_for_pos(&app.queue, pos));
-        row.map(|i| Origin::of(&app.queue[i])).unwrap_or_default()
+        playing_pos.and_then(|pos| queued(utils::row_for_pos(&app.queue, pos)?)).unwrap_or_default()
     })
+}
+
+fn selected_folder_track(app: &App) -> Option<&Track> {
+    match &app.main_view {
+        MainView::Library(LibraryView::Folder { .. }) => app.folder_items.get(app.main_selected)?.track.as_deref(),
+        _ => None,
+    }
+}
+
+/// The library's artist called `name`, or the first one where it lists several.
+fn artist_id_by_name(app: &App, name: &str) -> Option<String> {
+    let find = |name: &str| {
+        let name = name.trim().to_lowercase();
+        let artist = app.artists.iter().find(|a| !name.is_empty() && a.artist.to_lowercase() == name)?;
+        utils::json_id_to_opt_string(&artist.id)
+    };
+    find(name).or_else(|| find(name.split([',', ';']).next()?))
 }
 
 /// Show the songs of the album the selected, else the playing, song is on.
@@ -1329,10 +1368,42 @@ fn open_album(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>)
     if still_loading(app, tx) {
         return;
     }
-    let Some(id) = selected_origin(app).album else {
-        notify(app, tx, "No album in the library for this");
+    let origin = selected_origin(app);
+    let Some(id) = origin.album else {
+        if origin.album_name.is_empty() {
+            notify(app, tx, "No album in the library for this");
+            return;
+        }
+        let (from, c, t) = (app.main_view.clone(), client.clone(), tx.clone());
+        tokio::spawn(async move {
+            let msg = match c.find_album(&origin.album_name, &origin.artist_name).await {
+                Ok(id) => AppMsg::AlbumFound(from, id),
+                Err(e) => AppMsg::Error(failure_msg(&e)),
+            };
+            let _ = t.send(msg).await;
+        });
         return;
     };
+    show_album(app, client, tx, id);
+}
+
+/// The answer to looking a stream's album up by name.
+pub fn album_found(
+    app: &mut App,
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+    from: MainView,
+    id: Option<String>,
+) {
+    match id {
+        None => notify(app, tx, "No album in the library for this"),
+        // Only if the user hasn't moved on in the meantime.
+        Some(id) if app.main_view == from && !utils::has_overlay(app) => show_album(app, client, tx, id),
+        Some(_) => {}
+    }
+}
+
+fn show_album(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, id: String) {
     let view = MainView::Library(LibraryView::Tracks { album_id: Some(id.clone()) });
     if prepare_to_open(app, &view) {
         go_to(app, view);
@@ -1345,7 +1416,8 @@ fn open_artist(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>
     if still_loading(app, tx) {
         return;
     }
-    let Some(id) = selected_origin(app).artist else {
+    let origin = selected_origin(app);
+    let Some(id) = origin.artist.or_else(|| artist_id_by_name(app, &origin.artist_name)) else {
         notify(app, tx, "No artist in the library for this");
         return;
     };
@@ -4098,6 +4170,7 @@ mod tests {
             item_type: FolderItemType::Folder,
             duration: None,
             url: None,
+            track: None,
         };
         let lib = MainView::Library;
         let cases = [
@@ -4784,6 +4857,90 @@ mod tests {
         assert_eq!(x.app.main_view, MainView::Library(LibraryView::Tracks { album_id: Some("10".into()) }));
     }
 
+    // A stream has no library ids, so its artist and album are looked up by name.
+    #[tokio::test]
+    async fn a_streams_artist_and_album_are_found_by_name() {
+        let mut x = ctx(&["A"], "A").await;
+        x.lms = MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("albums") => json!({"albums_loop": [
+                {"id": 20, "album": "Laundry Service", "artist": "Shakira"},
+                {"id": 21, "album": "Laundry Service", "artist": "Somebody"},
+            ]}),
+            _ => json!({}),
+        })
+        .await;
+        x.client = Arc::new(LmsClient::new(x.lms.url(), None));
+        x.app.main_view = MainView::Queue;
+        x.app.focus_sidebar = false;
+        x.app.artists = serde_json::from_value(json!([{"id": 5, "artist": "Shakira"}])).unwrap();
+        x.app.queue = tracks(json!([{"id": -9, "title": "an earlier song", "artist": "Pink"}]));
+        let mut np = song(0.0);
+        (np.artist, np.album) = ("SHAKIRA, BURNA BOY".into(), "laundry service".into());
+        x.app.now_playing = Some(np);
+        act(&mut x, Action::OpenArtist).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Albums { artist_id: Some("5".into()) }));
+
+        navigate_back(&mut x.app);
+        x.app.now_playing.as_mut().unwrap().artist = "Shakira".into();
+        act(&mut x, Action::OpenAlbum).await;
+        let found = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap().unwrap();
+            if matches!(msg, AppMsg::AlbumFound(..)) {
+                break msg;
+            }
+        };
+        receive(&mut x, found).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Tracks { album_id: Some("20".into()) }));
+
+        // An answer that comes after the user has left is dropped.
+        x.app.main_view = MainView::Help;
+        receive(&mut x, AppMsg::AlbumFound(MainView::Queue, Some("20".into()))).await;
+        assert_eq!(x.app.main_view, MainView::Help);
+    }
+
+    #[tokio::test]
+    async fn folder_songs_know_their_artist_and_album() {
+        let mut x = ctx(&["A"], "A").await;
+        x.lms = MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("musicfolder") => json!({"folder_loop": [
+                {"id": 3, "filename": "Sub", "type": "folder"},
+                {"id": 7, "filename": "x.mp3", "type": "track"}, {"id": 8, "filename": "y.mp3", "type": "track"},
+            ]}),
+            Some("titles") => json!({"titles_loop": [
+                {"id": 7, "title": "X", "artist": "Ann", "album": "Disc", "album_id": "20", "artist_id": "5"},
+            ]}),
+            _ => json!({}),
+        })
+        .await;
+        x.client = Arc::new(LmsClient::new(x.lms.url(), None));
+        x.app.folder_items = x.client.browse_music_folder(None).await.unwrap();
+        assert!(x.lms.calls()[1].to_string().contains("track_id:7,8"));
+        x.app.main_view = MainView::Library(LibraryView::Folder { folder_id: None });
+        x.app.focus_sidebar = false;
+        assert!(find(&render(&x.app, Rect::new(0, 0, 100, 40)), "Ann — Disc").is_some());
+        x.app.main_selected = 1;
+        act(&mut x, Action::Select).await;
+        choose(&mut x, MenuAction::OpenAlbum).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Tracks { album_id: Some("20".into()) }));
+    }
+
+    #[tokio::test]
+    async fn playlists_show_how_many_songs_they_have() {
+        let mut x = ctx(&["A"], "A").await;
+        x.lms = MockLms::start_with(|_| json!({"count": 101})).await;
+        x.client = Arc::new(LmsClient::new(x.lms.url(), None));
+        x.app.main_view = MainView::Library(LibraryView::Playlists);
+        x.app.playlists = vec![crate::api::Playlist { id: json!(4), name: "Mix".into() }];
+        let mut pending = Default::default();
+        for _ in 0..2 {
+            background::resolve_playlist_count(&x.app, 0, &mut pending, &x.client, &x.tx);
+        }
+        let Some(AppMsg::PlaylistCounted(id, count)) = x._rx.recv().await else { panic!() };
+        assert_eq!((x.lms.calls().len(), count), (1, Some(101)));
+        x.app.playlist_track_counts.insert(id, count);
+        assert!(find(&render(&x.app, Rect::new(0, 0, 100, 40)), "101 songs").is_some());
+    }
+
     #[tokio::test]
     async fn letters_jump_to_where_the_server_sorts_a_name() {
         let mut x = ctx(&["A"], "A").await;
@@ -4913,6 +5070,7 @@ mod tests {
                 item_type: FolderItemType::Folder,
                 duration: None,
                 url: None,
+                track: None,
             })
             .collect();
         filter_by(&mut x.app, "rock");

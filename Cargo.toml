@@ -23,6 +23,7 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 image = "0.25"
 color-thief = "0.2"
 unicode-width = "0.2"
+terminal-colorsaurus = "1.0.3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

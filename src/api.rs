@@ -143,6 +143,8 @@ pub struct FolderItem {
     pub item_type: FolderItemType,
     pub duration: Option<f64>,
     pub url: Option<String>,
+    /// For a track: what the library knows about it.
+    pub track: Option<Box<Track>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -995,6 +997,8 @@ impl LmsClient {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let ids = |v: &&Value| v["type"].as_str() == Some("track");
+        let mut tracks = self.tracks_by_id(items.iter().filter(ids).map(|v| &v["id"])).await;
         Ok(items
             .into_iter()
             .filter_map(|v| {
@@ -1013,6 +1017,7 @@ impl LmsClient {
                     item_type,
                     duration,
                     url,
+                    track: tracks.remove(&id.to_string()).map(Box::new),
                 })
             })
             .collect())
@@ -1133,16 +1138,48 @@ impl LmsClient {
         if found.is_empty() {
             return found;
         }
-        let ids = join_ids(found.iter().filter_map(|t| t.id.as_ref()));
-        let params =
-            [json!("titles"), json!(0), json!(LIMIT_BROWSE), json!(format!("track_id:{ids}")), json!(TAG_TRACKS)];
-        let full: Vec<Track> = self.fetch_list(&params, "titles_loop").await.unwrap_or_default();
-        let mut by_id: std::collections::HashMap<String, Track> =
-            full.into_iter().map(|t| (crate::utils::extract_id(t.id.as_ref()), t)).collect();
+        let mut by_id = self.tracks_by_id(found.iter().filter_map(|t| t.id.as_ref())).await;
         found
             .into_iter()
             .map(|t| by_id.remove(&crate::utils::extract_id(t.id.as_ref())).unwrap_or(t))
             .collect()
+    }
+
+    /// The library's details of tracks, by id. Leaves out what it can't get.
+    async fn tracks_by_id<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a Value>,
+    ) -> std::collections::HashMap<String, Track> {
+        const AT_ONCE: usize = 500;
+        let ids: Vec<&Value> = ids.collect();
+        let mut by_id = std::collections::HashMap::new();
+        for ids in ids.chunks(AT_ONCE) {
+            let wanted = json!(format!("track_id:{}", join_ids(ids.iter().copied())));
+            let params = [json!("titles"), json!(0), json!(AT_ONCE), wanted, json!(TAG_TRACKS)];
+            let Ok(tracks) = self.fetch_list::<Track>(&params, "titles_loop").await else { break };
+            by_id.extend(tracks.into_iter().map(|t| (crate::utils::extract_id(t.id.as_ref()), t)));
+        }
+        by_id
+    }
+
+    /// The library album called `title`, by `artist` if that is known. `None` unless exactly one fits.
+    pub async fn find_album(&self, title: &str, artist: &str) -> Result<Option<String>> {
+        let params = [json!("albums"), json!(0), json!(LIMIT_BROWSE), json!(format!("search:{title}")), json!(TAG_ALBUMS)];
+        let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+        let mut albums: Vec<Album> = self.fetch_list(&params, "albums_loop").await?;
+        albums.retain(|a| {
+            same(&a.album, title) && (artist.is_empty() || a.artist.as_deref().is_some_and(|b| same(b, artist)))
+        });
+        Ok(match &albums[..] {
+            [album] => crate::utils::json_id_to_opt_string(&album.id),
+            _ => None,
+        })
+    }
+
+    pub async fn playlist_track_count(&self, playlist_id: &str) -> Option<u64> {
+        let id = json!(format!("playlist_id:{playlist_id}"));
+        let result = self.rpc("", &[json!("playlists"), json!("tracks"), json!(0), json!(1), id]).await.ok()?;
+        as_u64_loose(&result["count"])
     }
 
     pub async fn search_library(

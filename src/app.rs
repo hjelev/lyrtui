@@ -480,6 +480,10 @@ pub struct App {
     /// Number of albums per artist id and of items per folder id, learned with the artwork.
     pub artist_album_counts: HashMap<String, u64>,
     pub folder_item_counts: HashMap<u32, u64>,
+    /// Number of songs per playlist id; `None` if the server didn't say.
+    pub playlist_track_counts: HashMap<String, Option<u64>>,
+    /// The terminal has a light background, so pale text must be darkened.
+    pub light_background: bool,
 
     // Radio data
     pub radio_items: Vec<RadioItem>,
@@ -640,6 +644,8 @@ impl App {
             folder_artwork: HashMap::new(),
             artist_album_counts: HashMap::new(),
             folder_item_counts: HashMap::new(),
+            playlist_track_counts: HashMap::new(),
+            light_background: false,
             radio_items: vec![],
             radio_nav_stack: vec![],
             radio_title: "Radio".to_string(),
@@ -756,6 +762,7 @@ impl App {
         self.folder_artwork.clear();
         self.artist_album_counts.clear();
         self.folder_item_counts.clear();
+        self.playlist_track_counts.clear();
         self.history.clear();
         if matches!(self.main_view, MainView::Library(_)) {
             self.main_view = MainView::MyMusic;
@@ -887,6 +894,9 @@ pub enum AppMsg {
     PlayerSyncGroupsLoaded(HashMap<String, Vec<String>>),
     /// A playlist of this name exists already: ask before replacing it.
     SaveQueueExists(String),
+    PlaylistCounted(String, Option<u64>), // playlist_id, songs
+    /// The library album a stream's song is on, if there is one, for the view it was asked from.
+    AlbumFound(MainView, Option<String>),
     StatusMsg(String),
     ClearStatusMsg(u64),
     SearchResultsLoaded(Vec<SearchResultItem>),

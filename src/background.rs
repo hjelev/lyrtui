@@ -514,6 +514,27 @@ pub fn resolve_artist_art(
     }
 }
 
+/// Ask how many songs the playlist at `idx` has, for its second line.
+pub fn resolve_playlist_count(
+    app: &App,
+    idx: usize,
+    pending: &mut HashSet<String>,
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+) {
+    if app.full_art_mode || app.main_view != crate::app::MainView::Library(crate::app::LibraryView::Playlists) {
+        return;
+    }
+    let Some(id) = app.playlists.get(idx).map(|p| utils::json_id_to_string(&p.id)) else { return };
+    if !app.playlist_track_counts.contains_key(&id) && pending.insert(id.clone()) {
+        let (c, t) = (client.clone(), tx.clone());
+        tokio::spawn(async move {
+            let count = c.playlist_track_count(&id).await;
+            let _ = t.send(AppMsg::PlaylistCounted(id, count)).await;
+        });
+    }
+}
+
 pub fn resolve_folder_art(
     app: &App,
     idx: usize,
