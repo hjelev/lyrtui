@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Double-clicking a track opened the action menu instead of playing it
 - Clicking a result in an app's search selected a different one. Clicking its search box, or another scope in the global search, now works too
 - Chinese, Japanese and Korean titles were shown as blank
+- The last line of the Help screen could not be scrolled to; Help also lists the `m` (mute) key now
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

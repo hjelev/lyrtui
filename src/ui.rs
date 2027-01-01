@@ -2085,6 +2085,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
         shortcut("r", "Cycle repeat (off → single → queue → ∞)", mid),
         shortcut("+ / =", "Volume up", mid),
         shortcut("-", "Volume down", mid),
+        shortcut("m", "Mute / unmute", mid),
     ];
 
     let right: Vec<Line> = vec![
@@ -2109,8 +2110,8 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
 
     let content_lines = left.len().max(right.len()) as u16;
     let visible = inner.height;
-    app.help_visible_lines.set(visible);
     let max_scroll = content_lines.saturating_sub(visible);
+    app.help_max_scroll.set(max_scroll);
     let scroll = app.help_scroll.min(max_scroll);
 
     f.render_widget(Paragraph::new(left).scroll((scroll, 0)), cols[0]);
@@ -4238,6 +4239,18 @@ mod tests {
         assert_eq!(fit_to_cols("abcdef", 5), "abcd…");
         assert_eq!(fit_to_cols("東京事変", 6), "東京… ");
         assert_eq!(fit_to_cols("東京", 4), "東京");
+    }
+
+    // Regression: how far Help scrolls came from a hand-kept line count that had fallen behind, so
+    // its last line could not be reached.
+    #[test]
+    fn help_scrolls_to_its_last_line() {
+        let area = Rect::new(0, 0, 120, 30);
+        let mut app = connected_app();
+        app.main_view = MainView::Help;
+        assert!(find(&render(&app, area), "Mute / unmute").is_none());
+        app.help_scroll = app.help_max_scroll.get();
+        assert!(find(&render(&app, area), "Mute / unmute").is_some());
     }
 
     fn state_with_offset(off: usize) -> ListState {

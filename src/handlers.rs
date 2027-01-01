@@ -27,7 +27,6 @@ fn list_index_at_row(row: u16, top: u16, bot: u16, offset: usize, row_h: u16) ->
     (row >= top && row < bot).then(|| offset + (row - top) as usize / row_h as usize)
 }
 
-const HELP_CONTENT_LINES: u16 = 18; // tallest column in draw_help (left); keep in sync
 
 const SEARCH_SCOPES: [SearchScope; 4] = [
     SearchScope::MyMusic,
@@ -187,9 +186,6 @@ fn run_search(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>)
     );
 }
 
-fn help_max_scroll(app: &App) -> u16 {
-    HELP_CONTENT_LINES.saturating_sub(app.help_visible_lines.get())
-}
 
 // --- Overlay mouse handlers --------------------------------------------------
 // Each of these is called from handle_mouse_event while its overlay is open. The
@@ -1537,7 +1533,7 @@ fn nav_down(app: &mut App) {
             app.sidebar_selected += 1;
         }
     } else if let MainView::Help = &app.main_view {
-        app.help_scroll = app.help_scroll.saturating_add(1).min(help_max_scroll(app));
+        app.help_scroll = app.help_scroll.saturating_add(1).min(app.help_max_scroll.get());
     } else if let MainView::Players = &app.main_view {
         if app.players_focus_global {
             app.players_focus_global = false;
@@ -1772,7 +1768,7 @@ pub async fn handle_action(
         Action::PageDown => {
             if !app.focus_sidebar {
                 if let MainView::Help = &app.main_view {
-                    app.help_scroll = app.help_scroll.saturating_add(10).min(help_max_scroll(app));
+                    app.help_scroll = app.help_scroll.saturating_add(10).min(app.help_max_scroll.get());
                 } else {
                     let max = utils::main_list_len(app).saturating_sub(1);
                     app.main_selected = (app.main_selected + 10).min(max);
@@ -1793,7 +1789,7 @@ pub async fn handle_action(
         Action::End => {
             if !app.focus_sidebar {
                 if let MainView::Help = &app.main_view {
-                    app.help_scroll = help_max_scroll(app);
+                    app.help_scroll = app.help_max_scroll.get();
                 } else {
                     app.main_selected = utils::main_list_len(app).saturating_sub(1);
                 }

@@ -542,11 +542,11 @@ pub struct App {
     pub last_load_id: u64,
 
     pub help_scroll: u16,
-    /// Visible line count of the Help panel, written by `draw_help` each frame and read by
+    /// How far the Help panel can scroll, written by `draw_help` each frame and read by
     /// handlers to clamp scrolling. This is a deliberate, isolated exception to the "ui.rs is
     /// pure" rule: an interior-mutable measurement feedback (not state mutation), kept in a
     /// `Cell` so `draw` can keep taking `&App`.
-    pub help_visible_lines: Cell<u16>,
+    pub help_max_scroll: Cell<u16>,
 
     /// Pixel dimensions of the current album art image (width, height).
     pub art_image_size: Option<(u32, u32)>,
@@ -674,7 +674,7 @@ impl App {
             disable_auto_colors: false,
             accent_lightness: 65,
             help_scroll: 0,
-            help_visible_lines: Cell::new(u16::MAX),
+            help_max_scroll: Cell::new(0),
             art_image_size: None,
             font_size: (8, 16),
             now_playing_handle: None,
