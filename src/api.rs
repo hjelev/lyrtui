@@ -328,15 +328,18 @@ impl LmsClient {
         Ok(resp["result"].clone())
     }
 
-    /// Run an RPC and deserialize the array under `loop_key` into a `Vec<T>`, defaulting to
-    /// empty when the key is missing or malformed.
+    /// Run an RPC and deserialize the array under `loop_key` into a `Vec<T>`. Empty when the key is
+    /// missing; items that don't parse are left out.
     async fn fetch_list<T: serde::de::DeserializeOwned>(
         &self,
         params: &[Value],
         loop_key: &str,
     ) -> Result<Vec<T>> {
         let mut result = self.rpc("", params).await?;
-        Ok(serde_json::from_value(result[loop_key].take()).unwrap_or_default())
+        Ok(take_array(&mut result, loop_key)
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect())
     }
 
     pub async fn get_players(&self) -> Result<Vec<Player>> {
@@ -935,7 +938,7 @@ impl LmsClient {
                     Some("playlist") => FolderItemType::Playlist,
                     _ => FolderItemType::Folder,
                 };
-                let duration = v["duration"].as_f64().filter(|&d| d > 0.0);
+                let duration = duration_secs(&v["duration"]).filter(|&d| d > 0.0);
                 let url = v["url"].as_str().map(str::to_string);
                 Some(FolderItem {
                     id,
@@ -1301,6 +1304,16 @@ fn take_array(value: &mut Value, key: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// Read a duration given as seconds (number or string) or, as `musicfolder` does, as "[h:]m:ss".
+fn duration_secs(v: &Value) -> Option<f64> {
+    match v {
+        Value::String(s) => s
+            .split(':')
+            .try_fold(0.0, |total, part| Some(total * 60.0 + part.trim().parse::<f64>().ok()?)),
+        _ => v.as_f64(),
+    }
+}
+
 /// Coerce a JSON value that may be a number or a numeric string into `u64`.
 fn as_u64_loose(v: &Value) -> Option<u64> {
     v.as_u64()
@@ -1380,6 +1393,7 @@ fn parse_dstm_providers(result: &Value) -> Vec<DstmProvider> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::MockLms;
 
     const BASE: &str = "http://lms:9000";
 
@@ -1430,7 +1444,7 @@ mod tests {
     // alphabetically first tracks.
     #[tokio::test]
     async fn recent_artists_are_sorted_by_last_played() {
-        let lms = crate::test_util::MockLms::start_with(|_| {
+        let lms = MockLms::start_with(|_| {
             json!({"titles_loop": [
                 {"id": 1, "title": "z", "artist": "Wailers", "artist_id": "9"},
                 {"id": 2, "title": "a", "artist": "Wailers", "artist_id": "9"},
@@ -1456,7 +1470,7 @@ mod tests {
     #[tokio::test]
     async fn the_whole_queue_is_fetched() {
         for total in [0usize, 1, 500, 501, 1200] {
-            let lms = crate::test_util::MockLms::start_with(move |params| {
+            let lms = MockLms::start_with(move |params| {
                 let start = params[1][1].as_u64().unwrap() as usize;
                 let count = params[1][2].as_u64().unwrap() as usize;
                 let rows: Vec<Value> = (start..total.min(start + count))
@@ -1473,7 +1487,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queue_that_shrinks_while_loading_does_not_loop_forever() {
-        let lms = crate::test_util::MockLms::start_with(|params| match params[1][1].as_u64() {
+        let lms = MockLms::start_with(|params| match params[1][1].as_u64() {
             Some(0) => json!({"playlist_tracks": 900, "playlist_loop": [{"id": 1, "title": "t"}]}),
             _ => json!({"playlist_tracks": 900}),
         })
@@ -1496,8 +1510,8 @@ mod tests {
     // covers hosted elsewhere.
     #[tokio::test]
     async fn lms_credentials_are_not_sent_to_other_hosts() {
-        let lms = crate::test_util::MockLms::start().await;
-        let cdn = crate::test_util::MockLms::start().await;
+        let lms = MockLms::start().await;
+        let cdn = MockLms::start().await;
         let client = LmsClient::new(lms.url(), Some(("user".into(), "secret".into())));
 
         client.fetch_image_bytes(&format!("{}/logo.png", cdn.base())).await.unwrap();
@@ -1530,6 +1544,28 @@ mod tests {
         assert!(p.contains(&json!("search:jazz")));
         assert!(p.contains(&json!("item_id:1.2")));
         assert_eq!(xmlbrowse_params("tunein", None, None).len(), 5);
+    }
+
+    // Regression: the server sends folder durations as text, which was read as "no duration".
+    #[test]
+    fn durations_are_read_from_numbers_and_text() {
+        assert_eq!(duration_secs(&json!(155.5)), Some(155.5));
+        assert_eq!(duration_secs(&json!("155.5")), Some(155.5));
+        assert_eq!(duration_secs(&json!("2:35")), Some(155.0));
+        assert_eq!(duration_secs(&json!("1:02:35")), Some(3755.0));
+        assert_eq!(duration_secs(&json!("")), None);
+        assert_eq!(duration_secs(&Value::Null), None);
+    }
+
+    // Regression: one item the app couldn't read emptied the whole list.
+    #[tokio::test]
+    async fn an_unreadable_item_does_not_empty_the_list() {
+        let lms = MockLms::start_with(|_| json!({"artists_loop": [
+            {"id": 1, "artist": "Abba"}, {"id": 2, "artist": null}, {"id": 3, "artist": "Queen"},
+        ]}))
+        .await;
+        let artists = LmsClient::new(lms.url(), None).get_artists().await.unwrap();
+        assert_eq!(artists.iter().map(|a| a.artist.as_str()).collect::<Vec<_>>(), ["Abba", "Queen"]);
     }
 
     #[test]

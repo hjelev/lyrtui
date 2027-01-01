@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Global volume control switched with the mouse, and leaving Big Art Mode with the *Exit* button, were not remembered; an image protocol saved with a mouse click took effect only after a restart
 - Actions the server refused or didn't answer failed silently; a message now says so. Messages like "No active player" disappear again after a few seconds
 - Replacing the queue with a stream that could not be added left the queue empty
+- Track lengths were missing in Music Folder, one unreadable item emptied a whole list, and one Radio Paradise channel without a picture hid the others' pictures
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

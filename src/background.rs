@@ -387,8 +387,11 @@ pub fn load_app_items(
                     set.spawn(async move { (i, c.fetch_radio_paradise_art_url(chan).await) });
                 }
             }
-            while let Some(Ok((i, Ok(url)))) = set.join_next().await {
-                items[i].artwork_url = Some(url);
+            while let Some(res) = set.join_next().await {
+                // One channel without art must not cost the others theirs.
+                if let Ok((i, Ok(url))) = res {
+                    items[i].artwork_url = Some(url);
+                }
             }
         }
         tx.send(Some(AppMsg::AppItemsLoaded(items))).await;
