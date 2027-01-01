@@ -173,6 +173,13 @@ pub enum Action {
     NavToSidebar(usize),
     OpenLocalFilter,
     OpenHelp,
+    JumpToLetter,
+    OpenAlbum,
+    OpenArtist,
+    MoveUp,
+    MoveDown,
+    SaveQueue,
+    SleepTimer,
     None,
 }
 
@@ -220,6 +227,13 @@ pub fn key_to_action(key: KeyEvent) -> Action {
         (KeyCode::Char(']'), _) => Action::ScopeNext,
         (KeyCode::Char('/'), _) => Action::OpenLocalFilter,
         (KeyCode::Char('?'), _) => Action::OpenHelp,
+        (KeyCode::Char('g'), _) => Action::JumpToLetter,
+        (KeyCode::Char('o'), _) => Action::OpenAlbum,
+        (KeyCode::Char('O'), _) => Action::OpenArtist,
+        (KeyCode::Char('K'), _) => Action::MoveUp,
+        (KeyCode::Char('J'), _) => Action::MoveDown,
+        (KeyCode::Char('w'), _) => Action::SaveQueue,
+        (KeyCode::Char('z'), _) => Action::SleepTimer,
         (KeyCode::Char(c @ '1'..='8'), _) => Action::NavToSidebar(c as usize - '1' as usize),
         _ => Action::None,
     }

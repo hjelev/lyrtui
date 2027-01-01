@@ -46,14 +46,17 @@ Browse and search your music library, internet radio, and installed streaming ap
 - **Local filter** (`/`) — instantly narrow the list you're already viewing (any library list, the queue, radio, apps, favourites). Type to filter live by title and artist; `Esc` or `Backspace` restores the full list, and changing views clears it automatically. Press `↓` to move from the filter box into the results; press `↑` at the top result to jump back into the filter box
 - Browse and play internet radio via Lyrion's radio services (TuneIn, etc.) with full hierarchical navigation
 - Browse and play installed Lyrion apps (Spotify, Deezer, Bandcamp, Podcasts, etc.) with the same hierarchical navigation — shows a **Loading...** indicator while fetching remote content so navigation never blocks
-- View and jump to items in the playback queue
+- View, jump to and reorder (`J` / `K`) items in the playback queue, and save it as a playlist (`w`)
+- **Go to album / artist** (`o` / `O`, or from the action menu) of the selected song, or of the playing one
+- **Jump to a letter** (`g`, then the letter) in long lists
+- **Sleep timer** (`z`) for the active player
 - Select and switch between multiple players; toggle player power on/off
 - **Player sync** — click the `⇄` sync button next to any player in the Players view to open a sync modal; check/uncheck other players to join or leave a sync group; confirms or cancels with keyboard or mouse
 - **Global volume control** — toggle a persistent checkbox in the Players view to make `+`/`-` adjust all players simultaneously from any screen; a globe icon (◎) appears in the status panel when active
 - Playback controls: play/pause, stop, next, previous, seek, volume up/down (keyboard and mouse)
 - The bottom line shows the keys that work in the current view, and any error in red
 - Toggle **shuffle** (`s`) and cycle **repeat** modes (`r`): off → one → all → repeat-all
-- Expanded now-playing panel with album art that **dynamically fills the available height** — the Now Playing bar scales to ~1/3 of the terminal height so the cover art grows when you expand your terminal (supports Kitty, Sixel, iTerm2, and halfblock protocols — auto-detected)
+- Expanded now-playing panel with album art that **dynamically fills the available height** — the Now Playing bar scales to ~1/3 of the terminal height so the cover art grows when you expand your terminal; below 30 rows it shrinks to three lines to leave room for the list (supports Kitty, Sixel, iTerm2, and halfblock protocols — auto-detected)
 - **Adaptive theme** — accent color is auto-generated from the current track's album art and applied to the progress bar and UI borders
 - Live now-playing bar with progress and volume display
 - Scrollbar in the navigation panel for long lists
@@ -136,6 +139,7 @@ The playback flags (`-p`, `--next`, `--prev`) target the `default_player` from c
   - **Play next** — insert after the current track
   - **Add to end of queue** — append to the queue
   - **Add to favourites** — save to LMS favourites
+  - **Go to album** / **Go to artist** — open it in the library (for library songs)
   - **Add [album/folder] to queue** — add the whole parent album or radio/app/favourites folder (shown when applicable)
 - **Double-click** on a playable item — play immediately (skips the menu)
 - **Left click** on a navigable item (artist, album, radio folder) — navigate into it (unchanged)
@@ -158,6 +162,8 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 | `PgDn` / `PgUp` | Move down / up by a page |
 | `Home` | Jump to top of list |
 | `End` | Jump to bottom of list |
+| `g` + letter | Jump to the entries starting with that letter; repeat for the next one |
+| `o` / `O` | Go to the album / artist of the selected song, else of the playing one |
 | `Enter` / `l` | Select / navigate; opens action menu on playable items |
 | `Esc` / `h` | Back |
 | `←` / `→` | Focus sidebar / list (in Players view: volume down / up) |
@@ -173,6 +179,9 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 | `a` | Add selected item to queue |
 | `d` / `Del` | Remove selected item from queue |
 | `x` | Clear queue |
+| `J` / `K` | Move the selected song down / up (in the queue) |
+| `w` | Save the queue as a playlist (in Queue view) |
+| `z` | Sleep timer for the active player |
 | `[` / `]` | Cycle search scope prev / next (in Search view) |
 | `/` | Filter the current list — type to narrow live, `Esc` / `Backspace` to clear |
 | `m` | Mute / unmute the active player |

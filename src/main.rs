@@ -364,13 +364,19 @@ where
                         artwork_retry = Some((Instant::now() + delay, attempts));
                     }
                 }
-                AppMsg::ArtistArtworkResolved(artist_id, url) => {
+                AppMsg::ArtistArtworkResolved(artist_id, url, albums) => {
                     pending_artist_art.remove(&artist_id);
+                    if let Some(n) = albums {
+                        app.artist_album_counts.insert(artist_id.clone(), n);
+                    }
                     // Cache `None` too, so an artist with no resolvable art is not re-queried.
                     app.artist_artwork.insert(artist_id, url);
                 }
-                AppMsg::FolderArtworkResolved(folder_id, url) => {
+                AppMsg::FolderArtworkResolved(folder_id, url, items) => {
                     pending_folder_art.remove(&folder_id);
+                    if let Some(n) = items {
+                        app.folder_item_counts.insert(folder_id, n);
+                    }
                     app.folder_artwork.insert(folder_id, url);
                 }
                 AppMsg::Connected if app.connection != app::ConnectionState::Connected => {
@@ -503,6 +509,10 @@ where
                 } else if app.confirm_delete_queue_item.is_some() {
                     handlers::handle_confirm_delete_queue_item_key(&mut app, key, &client, &tx)
                         .await;
+                } else if app.save_queue.is_some() {
+                    handlers::handle_save_queue_key(&mut app, key, &client, &tx);
+                } else if app.letter_jump {
+                    handlers::handle_letter_jump_key(&mut app, key, &tx);
                 } else if app.context_menu.is_some() {
                     handlers::handle_context_menu_key(&mut app, key, &client, &tx).await;
                 } else if matches!(app.main_view, MainView::Search) && app.search_input_active {
@@ -707,7 +717,9 @@ async fn handle_msg(
             }
         }
         AppMsg::QueueLoaded(pid, mut q) => {
-            if app.active_player.as_deref() == Some(pid.as_str()) {
+            // While songs are being moved the list on screen is ahead of the server's.
+            let moving = app.queue_moves.as_ref().is_some_and(|m| m.in_progress(&pid));
+            if app.active_player.as_deref() == Some(pid.as_str()) && !moving {
                 utils::number_positions(&mut q);
                 handlers::replace_queue(app, q, tx);
             }
@@ -724,6 +736,9 @@ async fn handle_msg(
         AppMsg::PlaylistsLoaded(p) => {
             app.playlists = p;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::Playlists));
+        }
+        AppMsg::SaveQueueExists(name) => {
+            app.save_queue = Some(app::SaveQueue { cursor: name.chars().count(), name, replace: true });
         }
         AppMsg::RandomMixStateLoaded(avail, active) => {
             app.random_mix_available = Some(avail);

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -8,7 +9,7 @@ use ratatui::widgets::ListState;
 
 use crate::api::{FolderItemType, LmsClient, PlaySource, Track};
 use crate::app::{
-    App, AppMsg, AppSearchNav, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView, ListKind,
+    App, AppMsg, AppSearchNav, FilterBackup, ConnectionState, ContextMenu, HistoryEntry, MenuAction, QueueMoves, SaveQueue, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView, ListKind,
     MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, StatusMessage, SyncModal,
 };
 use crate::discovery;
@@ -391,7 +392,7 @@ async fn handle_context_menu_mouse(
         }
         MouseEventKind::ScrollDown => {
             if let Some(m) = app.context_menu.as_mut()
-                && m.selected + 1 < m.option_count()
+                && m.selected + 1 < m.options.len()
             {
                 m.selected += 1;
             }
@@ -400,7 +401,7 @@ async fn handle_context_menu_mouse(
             let option_count = app
                 .context_menu
                 .as_ref()
-                .map(|m| m.option_count())
+                .map(|m| m.options.len())
                 .unwrap_or(0);
             let menu_area = ui::compute_context_menu_rect(terminal_area, option_count);
             if point_in(col, row, menu_area) {
@@ -537,7 +538,16 @@ pub async fn handle_mouse_event(
     let col = mouse.column;
     let row = mouse.row;
 
+    app.letter_jump = false;
     // Modal/menu overlays each intercept all mouse events while open.
+    if app.save_queue.is_some() {
+        if matches!(mouse.kind, MouseEventKind::Down(_))
+            && !point_in(col, row, ui::compute_save_queue_rect(terminal_area))
+        {
+            app.save_queue = None;
+        }
+        return;
+    }
     if app.sync_modal.is_some() {
         handle_sync_modal_mouse(app, mouse, client, tx, terminal_area);
         return;
@@ -807,8 +817,7 @@ pub async fn handle_mouse_event(
                     if !utils::is_main_item_playable(app) {
                         handle_action(app, Action::Select, client, tx, vol_sync_tx).await;
                     } else {
-                        let (add, replace) = utils::compute_parent_labels(app);
-                        app.context_menu = Some(ContextMenu::new(add, replace));
+                        open_action_menu(app);
                     }
                 }
             }
@@ -849,7 +858,7 @@ pub async fn handle_context_menu_key(
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if menu.selected < menu.option_count() - 1 {
+            if menu.selected < menu.options.len() - 1 {
                 menu.selected += 1;
             }
         }
@@ -1227,16 +1236,298 @@ async fn execute_context_menu_action(
     let Some(menu) = app.context_menu.take() else {
         return;
     };
-    match menu.selected {
-        0 => handle_main_select(app, client, tx).await,
-        1 => handle_insert_next(app, client, tx).await,
-        2 => handle_add_to_queue(app, client, tx).await,
-        3 => handle_replace_queue(app, client, tx).await,
-        4 => handle_add_to_favorites(app, client, tx).await,
-        5 => handle_add_parent_to_queue(app, client, tx).await,
-        6 => handle_replace_queue_with_parent(app, client, tx).await,
+    let Some((action, _)) = menu.options.get(menu.selected) else { return };
+    match *action {
+        MenuAction::PlayNow => handle_main_select(app, client, tx).await,
+        MenuAction::PlayNext => handle_insert_next(app, client, tx).await,
+        MenuAction::Append => handle_add_to_queue(app, client, tx).await,
+        MenuAction::ReplaceQueue => handle_replace_queue(app, client, tx).await,
+        MenuAction::AddToFavourites => handle_add_to_favorites(app, client, tx).await,
+        MenuAction::OpenAlbum => open_album(app, client, tx),
+        MenuAction::OpenArtist => open_artist(app, client, tx),
+        MenuAction::AppendParent => handle_add_parent_to_queue(app, client, tx).await,
+        MenuAction::ReplaceWithParent => handle_replace_queue_with_parent(app, client, tx).await,
+        MenuAction::Sleep(minutes) => set_sleep_timer(app, client, tx, minutes),
+        MenuAction::Cancel => {}
+    }
+}
+
+/// Open the action menu for the selected song or stream.
+fn open_action_menu(app: &mut App) {
+    let title = current_queue_target(app).map(|t| t.name().to_string()).unwrap_or_default();
+    let mut options = vec![
+        (MenuAction::PlayNow, "Play now".to_string()),
+        (MenuAction::PlayNext, "Play next".to_string()),
+        (MenuAction::Append, "Add to end of queue".to_string()),
+        (MenuAction::ReplaceQueue, "Replace queue".to_string()),
+        (MenuAction::AddToFavourites, "Add to favourites".to_string()),
+    ];
+    if let Origin { album: Some(id), .. } = selected_origin(app)
+        && app.main_view != MainView::Library(LibraryView::Tracks { album_id: Some(id) })
+    {
+        options.push((MenuAction::OpenAlbum, "Go to album".to_string()));
+    }
+    if selected_origin(app).artist.is_some() {
+        options.push((MenuAction::OpenArtist, "Go to artist".to_string()));
+    }
+    let (add, replace) = utils::compute_parent_labels(app);
+    options.extend(add.map(|label| (MenuAction::AppendParent, label)));
+    options.extend(replace.map(|label| (MenuAction::ReplaceWithParent, label)));
+    options.push((MenuAction::Cancel, "Cancel".to_string()));
+    app.context_menu = Some(ContextMenu { title, selected: 0, options });
+}
+
+/// Library ids of the album and the artist something belongs to.
+#[derive(Default)]
+struct Origin {
+    album: Option<String>,
+    artist: Option<String>,
+}
+
+impl Origin {
+    fn of(track: &Track) -> Self {
+        let id = |v: &Option<serde_json::Value>| v.as_ref().and_then(utils::json_id_to_opt_string);
+        Self { album: id(&track.album_id), artist: id(&track.artist_id) }
+    }
+}
+
+/// Where the selected item belongs, or the playing song where no song or album is selected.
+fn selected_origin(app: &App) -> Origin {
+    let album = |a: &crate::api::Album| Origin {
+        album: utils::json_id_to_opt_string(&a.id),
+        artist: a.artist_id.as_ref().and_then(utils::json_id_to_opt_string),
+    };
+    let row = app.main_selected;
+    let selected = if app.focus_sidebar {
+        None
+    } else if app.full_art_mode || app.main_view == MainView::Queue {
+        app.queue.get(row).map(Origin::of)
+    } else if let Some(albums) = app.view_albums() {
+        albums.get(row).map(album)
+    } else if matches!(app.main_view, MainView::Library(LibraryView::Tracks { .. })) {
+        app.tracks.get(row).map(Origin::of)
+    } else if app.main_view == MainView::Search {
+        match app.search_results.get(row) {
+            Some(SearchResultItem::Track(t)) => Some(Origin::of(t)),
+            Some(SearchResultItem::Album(a)) => Some(album(a)),
+            _ => None,
+        }
+    } else if utils::is_main_item_playable(app) {
+        Some(Origin::default()) // a stream or file: the server doesn't say where it belongs
+    } else {
+        None
+    };
+    selected.unwrap_or_else(|| {
+        let playing = app.now_playing.as_ref().and_then(|np| np.playlist_cur_index);
+        let row = playing.and_then(|pos| utils::row_for_pos(&app.queue, pos));
+        row.map(|i| Origin::of(&app.queue[i])).unwrap_or_default()
+    })
+}
+
+/// Show the songs of the album the selected, else the playing, song is on.
+fn open_album(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    if still_loading(app, tx) {
+        return;
+    }
+    let Some(id) = selected_origin(app).album else {
+        notify(app, tx, "No album in the library for this");
+        return;
+    };
+    let view = MainView::Library(LibraryView::Tracks { album_id: Some(id.clone()) });
+    if prepare_to_open(app, &view) {
+        go_to(app, view);
+        background::load_tracks(id, client.clone(), ListTx::new(app, ListKind::Tracks, tx));
+    }
+}
+
+/// Show the albums of the artist of the selected, else the playing, song.
+fn open_artist(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    if still_loading(app, tx) {
+        return;
+    }
+    let Some(id) = selected_origin(app).artist else {
+        notify(app, tx, "No artist in the library for this");
+        return;
+    };
+    let view = MainView::Library(LibraryView::Albums { artist_id: Some(id.clone()) });
+    if prepare_to_open(app, &view) {
+        go_to(app, view);
+        background::load_albums(Some(id), client.clone(), ListTx::new(app, ListKind::Albums, tx));
+    }
+}
+
+/// Get ready to leave for `view` from anywhere. `false` if there is nothing to do.
+fn prepare_to_open(app: &mut App, view: &MainView) -> bool {
+    if app.full_art_mode {
+        exit_full_art(app);
+    }
+    app.focus_sidebar = false;
+    app.players_focus_global = false;
+    app.main_view != *view
+}
+
+/// Whether the list on screen hasn't arrived yet, with a message if so: nothing is selected in it,
+/// and Back would return to an empty list.
+fn still_loading(app: &mut App, tx: &mpsc::Sender<AppMsg>) -> bool {
+    let loading = app.is_loading();
+    if loading {
+        notify(app, tx, "Still loading, try again in a moment");
+    }
+    loading
+}
+
+/// Move the selected queue entry one place up or down, and the cursor with it.
+fn move_queue_item(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, down: bool) {
+    if !(app.full_art_mode || app.main_view == MainView::Queue) || app.focus_sidebar {
+        return;
+    }
+    let Some(pid) = app.active_pid() else { return };
+    if app.local_filter.as_ref().is_some_and(|f| f.owner == MainView::Queue) {
+        notify(app, tx, "Clear the filter to move songs");
+        return;
+    }
+    let from = app.main_selected;
+    let to = if down { from + 1 } else { from.wrapping_sub(1) };
+    if from >= app.queue.len() || to >= app.queue.len() {
+        return;
+    }
+    app.queue.swap(from, to);
+    utils::number_positions(&mut app.queue);
+    app.main_selected = to;
+    if let Some(cur) = app.now_playing.as_mut().and_then(|np| np.playlist_cur_index.as_mut()) {
+        if *cur == from {
+            *cur = to;
+        } else if *cur == to {
+            *cur = from;
+        }
+    }
+
+    if app.queue_moves.as_ref().is_none_or(|m| m.player != pid) {
+        app.queue_moves =
+            Some(QueueMoves { player: pid.clone(), pending: Default::default(), last: None });
+    }
+    let moves = app.queue_moves.as_mut().unwrap();
+    let (pending, previous) = (moves.pending.clone(), moves.last.take());
+    pending.fetch_add(1, Ordering::SeqCst);
+    let (c, t) = (client.clone(), tx.clone());
+    moves.last = Some(tokio::spawn(async move {
+        if let Some(previous) = previous {
+            let _ = previous.await;
+        }
+        if let Err(e) = c.move_queue_item(&pid, from, to).await {
+            let _ = t.send(AppMsg::Error(failure_msg(&e))).await;
+        }
+        // After the last one, show what the server really has.
+        if pending.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Ok(queue) = c.get_queue(&pid).await
+        {
+            let _ = t.send(AppMsg::QueueLoaded(pid, queue)).await;
+        }
+    }));
+}
+
+/// Keys of the "save queue as playlist" dialog.
+pub fn handle_save_queue_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+) {
+    let Some(dialog) = app.save_queue.as_mut() else { return };
+    if handle_text_edit_key(key.code, &mut dialog.name, &mut dialog.cursor) {
+        dialog.replace = false;
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => app.save_queue = None,
+        KeyCode::Enter if !dialog.name.trim().is_empty() => {
+            let (name, replace) = (dialog.name.trim().to_string(), dialog.replace);
+            app.save_queue = None;
+            let Some(pid) = app.active_pid() else { return };
+            let (c, t) = (client.clone(), tx.clone());
+            tokio::spawn(async move {
+                let msg = match save_queue_as(&c, &t, &pid, &name, replace).await {
+                    Ok(true) => AppMsg::StatusMsg(format!("Queue saved as \"{name}\"")),
+                    Ok(false) => AppMsg::SaveQueueExists(name),
+                    Err(e) => AppMsg::Error(failure_msg(&e)),
+                };
+                let _ = t.send(msg).await;
+            });
+        }
         _ => {}
     }
+}
+
+/// Save the queue as a playlist. `false` if the name is taken and `replace` is off: the server
+/// would overwrite that playlist without asking.
+async fn save_queue_as(
+    client: &LmsClient,
+    tx: &mpsc::Sender<AppMsg>,
+    pid: &str,
+    name: &str,
+    replace: bool,
+) -> anyhow::Result<bool> {
+    // The server replaces characters that can't be in a file name, so compare what it would use.
+    let file_name = |name: &str| {
+        let parts = name.split(|c: char| ":/\\".contains(c) || c.is_control() || c == ' ');
+        parts.filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ").trim_start_matches('.').to_lowercase()
+    };
+    let wanted = file_name(name);
+    let exists = |lists: &[crate::api::Playlist]| lists.iter().any(|p| file_name(&p.name) == wanted);
+    if !replace && exists(&client.get_playlists().await?) {
+        return Ok(false);
+    }
+    client.save_queue(pid, name).await?;
+    let playlists = client.get_playlists().await?;
+    // A server without a playlist folder ignores the command.
+    anyhow::ensure!(exists(&playlists), "the server has no folder for playlists");
+    let _ = tx.send(AppMsg::PlaylistsLoaded(playlists)).await;
+    Ok(true)
+}
+
+/// The key after `g`: move to the next entry starting with that letter, from the top if there is
+/// none further down.
+pub fn handle_letter_jump_key(app: &mut App, key: KeyEvent, tx: &mpsc::Sender<AppMsg>) {
+    app.letter_jump = false;
+    let KeyCode::Char(letter) = key.code else { return };
+    let wanted = letter.to_lowercase().to_string();
+    let len = utils::main_list_len(app);
+    let hit = |i: &usize| {
+        utils::initial_at(app, *i).is_some_and(|c| c.to_lowercase().to_string() == wanted)
+    };
+    // From another letter go to the first entry; within the letter go on to the next one.
+    let start = if hit(&app.main_selected) { app.main_selected + 1 } else { 0 };
+    match (start..len).chain(0..start.min(len)).find(hit) {
+        Some(i) => app.main_selected = i,
+        None => notify(app, tx, &format!("Nothing here starts with \"{letter}\"")),
+    }
+}
+
+/// Offer times after which to turn the active player off.
+fn open_sleep_menu(app: &mut App, tx: &mpsc::Sender<AppMsg>) {
+    let Some(pid) = app.active_pid() else {
+        notify(app, tx, "No active player");
+        return;
+    };
+    let player = app.players.iter().find(|p| p.playerid == pid).map_or("player", |p| &p.name);
+    let title = format!("Sleep timer: {player}");
+    let mut options: Vec<(MenuAction, String)> = [15, 30, 45, 60, 90]
+        .map(|m| (MenuAction::Sleep(m), format!("Turn off in {m} minutes")))
+        .into();
+    if app.now_playing.as_ref().is_some_and(|np| np.sleep_in.is_some()) {
+        options.push((MenuAction::Sleep(0), "Cancel the sleep timer".to_string()));
+    }
+    options.push((MenuAction::Cancel, "Close".to_string()));
+    app.context_menu = Some(ContextMenu { title, selected: 0, options });
+}
+
+fn set_sleep_timer(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, minutes: u32) {
+    let Some(pid) = app.active_pid() else { return };
+    let msg = match minutes {
+        0 => "Sleep timer cancelled".to_string(),
+        m => format!("The player turns off in {m} minutes"),
+    };
+    spawn_status(client, tx, msg, move |c| async move { c.set_sleep(&pid, minutes * 60).await });
 }
 
 async fn handle_insert_next(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
@@ -1596,7 +1887,13 @@ fn nav_down(app: &mut App) {
 /// Open `view` one level below the current one: Back returns here, to the same row.
 fn go_to(app: &mut App, view: MainView) {
     filter::clear(app); // maps the cursor to its row in the full list
-    app.history.push((app.main_view.clone(), app.main_selected));
+    let list = match &app.main_view {
+        MainView::Library(LibraryView::Albums { .. } | LibraryView::Tracks { .. }) => {
+            filter::snapshot_view(app, &app.main_view)
+        }
+        _ => None,
+    };
+    app.history.push(HistoryEntry { view: app.main_view.clone(), selected: app.main_selected, list });
     app.main_view = view;
     app.main_selected = 0;
 }
@@ -1613,8 +1910,20 @@ fn jump_to(app: &mut App, view: MainView) {
 
 /// Undo the last `go_to`, or focus the sidebar at the top of a section.
 fn go_back(app: &mut App) {
-    if let Some((view, selected)) = app.history.pop() {
+    if let Some(HistoryEntry { view, selected, list }) = app.history.pop() {
         app.main_view = view;
+        // A reply still on its way is for the level being left.
+        match list {
+            Some(FilterBackup::Albums(albums)) => {
+                app.cancel_load(ListKind::Albums);
+                app.albums = albums;
+            }
+            Some(FilterBackup::Tracks(tracks)) => {
+                app.cancel_load(ListKind::Tracks);
+                app.tracks = tracks;
+            }
+            _ => {}
+        }
         app.main_selected = selected.min(utils::main_list_len(app).saturating_sub(1));
     } else {
         app.focus_sidebar = true;
@@ -1754,6 +2063,8 @@ pub async fn handle_action(
             | Action::TogglePower
             | Action::ScopePrev
             | Action::ScopeNext
+            | Action::JumpToLetter
+            | Action::SaveQueue
             | Action::OpenLocalFilter => return false,
             _ => {}
         }
@@ -1856,8 +2167,7 @@ pub async fn handle_action(
             } else if app.focus_sidebar {
                 activate_sidebar_item(app, client, tx).await;
             } else if utils::is_main_item_playable(app) {
-                let (add, replace) = utils::compute_parent_labels(app);
-                app.context_menu = Some(ContextMenu::new(add, replace));
+                open_action_menu(app);
             } else {
                 handle_main_select(app, client, tx).await;
             }
@@ -2026,6 +2336,28 @@ pub async fn handle_action(
                 }
             }
         }
+
+        Action::JumpToLetter => {
+            if !app.focus_sidebar && utils::initial_at(app, app.main_selected).is_some() {
+                app.letter_jump = true;
+            }
+        }
+
+        Action::OpenAlbum => open_album(app, client, tx),
+
+        Action::OpenArtist => open_artist(app, client, tx),
+
+        Action::MoveUp => move_queue_item(app, client, tx, false),
+
+        Action::MoveDown => move_queue_item(app, client, tx, true),
+
+        Action::SaveQueue => {
+            if app.main_view == MainView::Queue && utils::full_queue_len(app) > 0 {
+                app.save_queue = Some(SaveQueue::default());
+            }
+        }
+
+        Action::SleepTimer => open_sleep_menu(app, tx),
 
         Action::OpenConfig | Action::None => {}
     }
@@ -3120,6 +3452,20 @@ enum QueueTarget {
     Url { src: PlaySource, name: String },
 }
 
+impl QueueTarget {
+    fn name(&self) -> &str {
+        match self {
+            Self::Artist { name, .. }
+            | Self::Album { name, .. }
+            | Self::Track { name, .. }
+            | Self::Playlist { name, .. }
+            | Self::FolderTrack { name, .. }
+            | Self::FolderFolder { name, .. }
+            | Self::Url { name, .. } => name,
+        }
+    }
+}
+
 /// The "parent" container of the current view (the album/folder/url-list being browsed),
 /// shared by `handle_add_parent_to_queue` and `handle_replace_queue_with_parent`.
 enum ParentTarget {
@@ -3214,6 +3560,7 @@ fn current_parent_target(app: &App) -> Option<ParentTarget> {
                 .iter()
                 .find(|a| utils::json_id_to_string(&a.id) == id)
                 .map(|a| a.album.clone())
+                .or_else(|| app.tracks.first()?.album.clone())
                 .unwrap_or_else(|| "album".to_string());
             Some(ParentTarget::Album { id, name })
         }
@@ -4229,6 +4576,7 @@ mod tests {
             playlist_cur_index: Some(0),
             playlist_tracks: Some(1),
             playlist_timestamp: 1.0,
+            sleep_in: None,
         }
     }
 
@@ -4294,6 +4642,208 @@ mod tests {
             act(&mut x, Action::PageUp).await;
             assert_eq!(x.app.main_selected, 0);
         }
+    }
+
+    fn press(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn tracks(v: serde_json::Value) -> Vec<Track> {
+        let mut list: Vec<Track> = serde_json::from_value(v).unwrap();
+        utils::number_positions(&mut list);
+        list
+    }
+
+    fn ids(list: &[Track]) -> Vec<String> {
+        list.iter().map(|t| utils::extract_id(t.id.as_ref())).collect()
+    }
+
+    // Each move's positions assume the ones before it, so they must arrive in order; and a queue
+    // fetched halfway must not undo on screen what the user just did.
+    #[tokio::test]
+    async fn queue_moves_reach_the_server_in_order() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Queue;
+        x.app.focus_sidebar = false;
+        x.app.now_playing = Some(song(200.0));
+        x.app.queue = tracks(json!([{"id": 1, "title": "a"}, {"id": 2, "title": "b"}, {"id": 3, "title": "c"}]));
+        act(&mut x, Action::MoveUp).await; // already at the top
+        x.lms.hold(true);
+        act(&mut x, Action::MoveDown).await;
+        act(&mut x, Action::MoveDown).await;
+        act(&mut x, Action::MoveDown).await; // already at the bottom
+        assert_eq!((ids(&x.app.queue), x.app.main_selected), (vec!["2".into(), "3".into(), "1".into()], 2));
+        assert_eq!(x.app.now_playing.as_ref().unwrap().playlist_cur_index, Some(2));
+
+        let stale = tracks(json!([{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]));
+        receive(&mut x, AppMsg::QueueLoaded("A".into(), stale)).await;
+        assert_eq!(ids(&x.app.queue), ["2", "3", "1"]);
+
+        x.lms.hold(false);
+        let calls = x.lms.wait_for_calls(3).await;
+        assert_eq!(calls[0], json!(["A", ["playlist", "move", 0, 1]]));
+        assert_eq!(calls[1], json!(["A", ["playlist", "move", 1, 2]]));
+        assert_eq!(calls[2][1][0], "status", "ends by asking for the real queue");
+        let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(msg, AppMsg::QueueLoaded(..)));
+        receive(&mut x, msg).await;
+        assert!(x.app.queue.is_empty(), "the server's answer counts again");
+    }
+
+    #[tokio::test]
+    async fn a_filtered_queue_is_not_reordered() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Queue;
+        x.app.focus_sidebar = false;
+        x.app.queue = tracks(json!([{"id": 1, "title": "a"}, {"id": 2, "title": "b"}]));
+        filter::open(&mut x.app);
+        act(&mut x, Action::MoveDown).await;
+        assert_eq!(ids(&x.app.queue), ["1", "2"]);
+        assert!(x.app.status_message.is_some());
+    }
+
+    async fn save_as(x: &mut Ctx, name: &str, replace: bool) -> AppMsg {
+        x.app.save_queue = Some(SaveQueue { name: name.into(), cursor: 0, replace });
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        handle_save_queue_key(&mut x.app, enter, &x.client, &x.tx);
+        assert!(x.app.save_queue.is_none());
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap().unwrap();
+            if !matches!(msg, AppMsg::PlaylistsLoaded(_)) {
+                return msg;
+            }
+        }
+    }
+
+    // The server replaces a playlist of the same name without a word.
+    #[tokio::test]
+    async fn saving_the_queue_asks_before_replacing_a_playlist() {
+        let mut x = ctx(&["A"], "A").await;
+        x.lms = MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("playlists") => json!({"playlists_loop": [{"id": 1, "playlist": "AC DC"}]}),
+            _ => json!({}),
+        })
+        .await;
+        x.client = Arc::new(LmsClient::new(x.lms.url(), None));
+        let saves = |x: &Ctx| x.lms.calls().iter().filter(|c| c[1][1] == "save").count();
+
+        // "/" can't be in a file name: this is the same playlist to the server.
+        let msg = save_as(&mut x, "ac/dc", false).await;
+        assert!(matches!(&msg, AppMsg::SaveQueueExists(n) if n == "ac/dc"));
+        assert_eq!(saves(&x), 0);
+        receive(&mut x, msg).await;
+        assert!(x.app.save_queue.as_ref().unwrap().replace);
+        let screen = render(&x.app, Rect::new(0, 0, 80, 24));
+        assert!(find(&screen, "Enter replaces it").is_some());
+        // Another name is a new question.
+        handle_save_queue_key(&mut x.app, press('!'), &x.client, &x.tx);
+        assert!(!x.app.save_queue.as_ref().unwrap().replace);
+
+        assert!(matches!(save_as(&mut x, "ac/dc", true).await, AppMsg::StatusMsg(_)));
+        assert!(x.lms.calls().contains(&json!(["A", ["playlist", "save", "ac/dc", "silent:1"]])));
+        // Not in the server's list afterwards: it was not saved.
+        assert!(matches!(save_as(&mut x, "New", false).await, AppMsg::Error(_)));
+    }
+
+    // Back only knew the view, so it showed the songs of whichever album was opened last.
+    #[tokio::test]
+    async fn back_from_another_album_returns_to_the_first_ones_songs() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some("10".into()) });
+        x.app.tracks = tracks(json!([
+            {"id": 1, "title": "a", "album_id": "10", "artist_id": "5"},
+            {"id": 2, "title": "b", "album_id": "10", "artist_id": "5"},
+        ]));
+        x.app.main_selected = 1;
+        act(&mut x, Action::OpenAlbum).await; // already there
+        assert!(x.app.history.is_empty());
+        act(&mut x, Action::OpenArtist).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Albums { artist_id: Some("5".into()) }));
+        let reply = reply_to(&x, ListKind::Albums, AppMsg::AlbumsLoaded(vec![album(11)]));
+        receive(&mut x, reply).await;
+        select(&mut x, 0).await;
+        let late = reply_to(&x, ListKind::Tracks, AppMsg::TracksLoaded(tracks(json!([{"id": 9, "title": "z"}]))));
+        navigate_back(&mut x.app);
+        assert_eq!(x.app.albums.len(), 1);
+        navigate_back(&mut x.app);
+        receive(&mut x, late).await;
+        assert_eq!((ids(&x.app.tracks), x.app.main_selected), (vec!["1".into(), "2".into()], 1));
+    }
+
+    #[tokio::test]
+    async fn go_to_album_follows_the_playing_song_when_none_is_selected() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.now_playing = Some(song(200.0));
+        x.app.queue = tracks(json!([{"id": 7, "title": "a", "album_id": 10}]));
+        act(&mut x, Action::OpenArtist).await;
+        assert!(x.app.status_message.is_some() && x.app.main_view == MainView::MyMusic);
+        enter_full_art(&mut x.app);
+        act(&mut x, Action::OpenAlbum).await;
+        assert!(!x.app.full_art_mode && !x.app.focus_sidebar);
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Tracks { album_id: Some("10".into()) }));
+    }
+
+    #[tokio::test]
+    async fn letters_jump_to_where_the_server_sorts_a_name() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Library(LibraryView::Artists);
+        x.app.focus_sidebar = false;
+        x.app.artists = serde_json::from_value(json!([
+            {"id": 1, "artist": "ABBA", "textkey": "A"}, {"id": 2, "artist": "The Beatles", "textkey": "B"},
+            {"id": 3, "artist": "Blur", "textkey": "B"}, {"id": 4, "artist": "Щурците", "textkey": "Щ"},
+        ]))
+        .unwrap();
+        for (letter, row) in [('b', 1), ('b', 2), ('b', 1), ('щ', 3), ('A', 0), ('t', 0)] {
+            act(&mut x, Action::JumpToLetter).await;
+            assert!(x.app.letter_jump);
+            handle_letter_jump_key(&mut x.app, press(letter), &x.tx);
+            assert_eq!((x.app.main_selected, x.app.letter_jump), (row, false), "{letter}");
+        }
+        assert!(x.app.status_message.is_some(), "nothing under t");
+    }
+
+    async fn choose(x: &mut Ctx, action: MenuAction) {
+        let menu = x.app.context_menu.as_mut().unwrap();
+        menu.selected = menu.options.iter().position(|(a, _)| *a == action).expect("in the menu");
+        execute_context_menu_action(&mut x.app, &x.client, &x.tx).await;
+    }
+
+    #[tokio::test]
+    async fn the_action_menu_names_the_song_and_leads_to_its_artist() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Library(LibraryView::Tracks { album_id: None });
+        x.app.tracks = tracks(json!([{"id": 1, "title": "Naima", "album_id": "10", "artist_id": "5"}]));
+        act(&mut x, Action::Select).await;
+        assert!(find(&render(&x.app, Rect::new(0, 0, 80, 24)), "Cancel").is_some());
+        assert_eq!(x.app.context_menu.as_ref().unwrap().title, "Naima");
+        choose(&mut x, MenuAction::OpenArtist).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Albums { artist_id: Some("5".into()) }));
+
+        // Inside the album there is no "go to album", but its own entries are there.
+        x.app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some("10".into()) });
+        act(&mut x, Action::Select).await;
+        let options = &x.app.context_menu.as_ref().unwrap().options;
+        assert!(!options.iter().any(|(a, _)| *a == MenuAction::OpenAlbum));
+        assert!(options.iter().any(|(a, _)| *a == MenuAction::AppendParent));
+        assert_eq!(options.last().unwrap().0, MenuAction::Cancel);
+    }
+
+    #[tokio::test]
+    async fn the_sleep_timer_is_set_and_cancelled() {
+        let mut x = ctx(&["A"], "A").await;
+        act(&mut x, Action::SleepTimer).await;
+        choose(&mut x, MenuAction::Sleep(30)).await;
+        x.lms.wait_for_calls(1).await;
+        let mut np = song(200.0);
+        np.sleep_in = Some(1790.0);
+        x.app.now_playing = Some(np);
+        assert!(find(&render(&x.app, Rect::new(0, 0, 100, 40)), "sleep 30m").is_some());
+        act(&mut x, Action::SleepTimer).await;
+        choose(&mut x, MenuAction::Sleep(0)).await;
+        let calls = x.lms.wait_for_calls(2).await;
+        assert_eq!(calls, [json!(["A", ["sleep", 1800]]), json!(["A", ["sleep", 0]])]);
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {

@@ -374,11 +374,61 @@ pub struct FolderNav {
     pub selected: usize,
 }
 
+/// What an entry of the action menu does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MenuAction {
+    PlayNow,
+    PlayNext,
+    Append,
+    ReplaceQueue,
+    AddToFavourites,
+    OpenAlbum,
+    OpenArtist,
+    AppendParent,
+    ReplaceWithParent,
+    /// Turn the player off after this many minutes; 0 cancels the timer.
+    Sleep(u32),
+    Cancel,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContextMenu {
+    /// What the menu is about, such as the song's name.
+    pub title: String,
     pub selected: usize,
-    pub parent_add_label: Option<String>,
-    pub parent_replace_label: Option<String>,
+    /// Always ends with `Cancel`.
+    pub options: Vec<(MenuAction, String)>,
+}
+
+/// The "save queue as playlist" dialog.
+#[derive(Debug, Clone, Default)]
+pub struct SaveQueue {
+    pub name: String,
+    pub cursor: usize,
+    /// A playlist of this name exists, and Enter now replaces it.
+    pub replace: bool,
+}
+
+/// Queue moves on their way to the server. They run one after the other, since each one's
+/// positions assume the ones before it.
+pub struct QueueMoves {
+    pub player: String,
+    pub pending: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub last: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl QueueMoves {
+    pub fn in_progress(&self, player: &str) -> bool {
+        self.player == player && self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+}
+
+/// A view to return to on Back.
+pub struct HistoryEntry {
+    pub view: MainView,
+    pub selected: usize,
+    /// The albums or tracks it showed: a deeper level may show others in the same place.
+    pub list: Option<FilterBackup>,
 }
 
 #[derive(Debug, Clone)]
@@ -391,40 +441,6 @@ pub struct SyncModal {
     pub list_selected: usize,
     pub focus_buttons: bool,
     pub selected_button: u8, // 0 = Synchronize, 1 = Cancel
-}
-
-impl ContextMenu {
-    pub fn new(parent_add_label: Option<String>, parent_replace_label: Option<String>) -> Self {
-        Self {
-            selected: 0,
-            parent_add_label,
-            parent_replace_label,
-        }
-    }
-
-    pub fn option_count(&self) -> usize {
-        let parent_count =
-            self.parent_add_label.is_some() as usize + self.parent_replace_label.is_some() as usize;
-        6 + parent_count
-    }
-
-    pub fn options(&self) -> Vec<String> {
-        let mut opts = vec![
-            "Play now".to_string(),
-            "Play next".to_string(),
-            "Add to end of queue".to_string(),
-            "Replace queue".to_string(),
-            "Add to favourites".to_string(),
-        ];
-        if let Some(label) = &self.parent_add_label {
-            opts.push(label.clone());
-        }
-        if let Some(label) = &self.parent_replace_label {
-            opts.push(label.clone());
-        }
-        opts.push("Cancel".to_string());
-        opts
-    }
 }
 
 pub struct App {
@@ -461,6 +477,9 @@ pub struct App {
     /// first track). Same semantics as [`Self::artist_artwork`]. See
     /// [`crate::api::LmsClient::get_folder_artwork`].
     pub folder_artwork: HashMap<u32, Option<String>>,
+    /// Number of albums per artist id and of items per folder id, learned with the artwork.
+    pub artist_album_counts: HashMap<String, u64>,
+    pub folder_item_counts: HashMap<u32, u64>,
 
     // Radio data
     pub radio_items: Vec<RadioItem>,
@@ -500,7 +519,7 @@ pub struct App {
     pub main_view: MainView,
     /// Views to return to on Back, oldest first, each with its cursor row. Starts over at every
     /// sidebar section. Radio/Apps/Favourites/Folder levels have their own `*_nav_stack`s.
-    pub history: Vec<(MainView, usize)>,
+    pub history: Vec<HistoryEntry>,
     pub focus_sidebar: bool,
     pub players_focus_global: bool,
     pub global_volume_control: bool,
@@ -509,6 +528,10 @@ pub struct App {
     pub status_message_gen: u64,
     pub config_modal: Option<ConfigModal>,
     pub context_menu: Option<ContextMenu>,
+    pub save_queue: Option<SaveQueue>,
+    pub queue_moves: Option<QueueMoves>,
+    /// `g` was pressed: the next key is the letter to jump to.
+    pub letter_jump: bool,
     pub sync_modal: Option<SyncModal>,
     pub confirm_clear_queue: bool,
     pub clear_queue_selected_button: u8, // 0 = OK, 1 = Cancel
@@ -615,6 +638,8 @@ impl App {
             dstm_providers: vec![],
             artist_artwork: HashMap::new(),
             folder_artwork: HashMap::new(),
+            artist_album_counts: HashMap::new(),
+            folder_item_counts: HashMap::new(),
             radio_items: vec![],
             radio_nav_stack: vec![],
             radio_title: "Radio".to_string(),
@@ -654,6 +679,9 @@ impl App {
             status_message_gen: 0,
             config_modal: None,
             context_menu: None,
+            save_queue: None,
+            queue_moves: None,
+            letter_jump: false,
             sync_modal: None,
             confirm_clear_queue: false,
             clear_queue_selected_button: 0,
@@ -726,6 +754,8 @@ impl App {
         self.folder_nav_stack.clear();
         self.artist_artwork.clear();
         self.folder_artwork.clear();
+        self.artist_album_counts.clear();
+        self.folder_item_counts.clear();
         self.history.clear();
         if matches!(self.main_view, MainView::Library(_)) {
             self.main_view = MainView::MyMusic;
@@ -851,10 +881,12 @@ pub enum AppMsg {
     ThumbnailLoaded(String, image::DynamicImage, ratatui_image::protocol::StatefulProtocol), // url, pre-resized image, pre-encoded protocol
     ThumbnailFailed(String),                      // url
     ArtworkFetchFailed(String),                   // url — schedules a backoff retry
-    ArtistArtworkResolved(String, Option<String>), // artist_id, resolved cover url (None = no art)
-    FolderArtworkResolved(u32, Option<String>),    // folder_id, resolved cover url (None = no art)
+    ArtistArtworkResolved(String, Option<String>, Option<u64>), // artist_id, resolved cover url (None = no art), albums
+    FolderArtworkResolved(u32, Option<String>, Option<u64>),    // folder_id, resolved cover url (None = no art), items
     PlayerVolumesLoaded(HashMap<String, i16>), // negative: muted, with the level to return to
     PlayerSyncGroupsLoaded(HashMap<String, Vec<String>>),
+    /// A playlist of this name exists already: ask before replacing it.
+    SaveQueueExists(String),
     StatusMsg(String),
     ClearStatusMsg(u64),
     SearchResultsLoaded(Vec<SearchResultItem>),

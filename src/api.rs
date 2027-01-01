@@ -37,9 +37,9 @@ const RECENT_TRACKS: usize = 1000;
 
 // LMS `tags:` strings selecting which fields the server returns for each query.
 const TAG_NOW_PLAYING: &str = "tags:adltuKy";
-const TAG_QUEUE: &str = "tags:adltK";
-const TAG_ALBUMS: &str = "tags:alj";
-const TAG_TRACKS: &str = "tags:adlt";
+const TAG_QUEUE: &str = "tags:adltKes";
+const TAG_ALBUMS: &str = "tags:aljysS";
+const TAG_TRACKS: &str = "tags:adltes";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Player {
@@ -95,6 +95,8 @@ pub struct NowPlaying {
     pub playlist_cur_index: Option<usize>,
     pub playlist_tracks: Option<usize>,
     pub playlist_timestamp: f64,
+    /// Seconds until the sleep timer turns the player off, if one is set.
+    pub sleep_in: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,6 +106,11 @@ pub struct Track {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub duration: Option<f64>,
+    /// Where the song belongs in the library. Missing for streams.
+    #[serde(default)]
+    pub album_id: Option<Value>,
+    #[serde(default)]
+    pub artist_id: Option<Value>,
     #[serde(default)]
     pub artwork_url: Option<String>,
     /// Position of this track in its server-side list (the player's queue or the album's
@@ -117,6 +124,9 @@ pub struct Track {
 pub struct Artist {
     pub id: Value,
     pub artist: String,
+    /// The letter the server sorts this under ("The Beatles" is under B).
+    #[serde(default)]
+    pub textkey: Value,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,9 +154,23 @@ pub struct Album {
     /// generic placeholder when fetched as `/music/{id}/cover.jpg`; real art needs this.
     #[serde(default)]
     pub artwork_track_id: Option<String>,
+    #[serde(default)]
+    pub artist_id: Option<Value>,
+    #[serde(default)]
+    pub year: Value,
+    /// See [`Artist::textkey`].
+    #[serde(default)]
+    pub textkey: Value,
 }
 
 impl Album {
+    /// The artist and year, as far as they are known.
+    pub fn subtitle(&self) -> String {
+        let year = as_u64_loose(&self.year).filter(|&y| y > 0).map(|y| y.to_string());
+        let parts = [self.artist.clone().filter(|a| !a.is_empty()), year];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
     /// Cover-art URL, preferring the real coverid over the album id (which serves only the
     /// generic placeholder when no art is attached to the album row itself).
     pub fn cover_url(&self, base: &str) -> String {
@@ -389,6 +413,7 @@ impl LmsClient {
             playlist_cur_index: as_u64_loose(&result["playlist_cur_index"]).map(|i| i as usize),
             playlist_tracks: as_u64_loose(&result["playlist_tracks"]).map(|i| i as usize),
             playlist_timestamp: result["playlist_timestamp"].as_f64().unwrap_or(0.0),
+            sleep_in: result["will_sleep_in"].as_f64().filter(|&s| s > 0.0),
         })
     }
 
@@ -427,6 +452,8 @@ impl LmsClient {
                     artist: v["artist"].as_str().map(String::from),
                     album: v["album"].as_str().map(String::from),
                     duration: v["duration"].as_f64(),
+                    album_id: Some(v["album_id"].clone()).filter(|id| !id.is_null()),
+                    artist_id: Some(v["artist_id"].clone()).filter(|id| !id.is_null()),
                     artwork_url,
                     pos: None,
                 }
@@ -450,7 +477,7 @@ impl LmsClient {
     }
 
     pub async fn get_artists(&self) -> Result<Vec<Artist>> {
-        self.fetch_list(&[json!("artists"), json!(0), json!(LIMIT_FULL)], "artists_loop")
+        self.fetch_list(&[json!("artists"), json!(0), json!(LIMIT_FULL), json!("tags:s")], "artists_loop")
             .await
     }
 
@@ -461,6 +488,7 @@ impl LmsClient {
                 json!(0),
                 json!(LIMIT_FULL),
                 json!("role_id:ALBUMARTIST"),
+                json!("tags:s"),
             ],
             "artists_loop",
         )
@@ -506,7 +534,7 @@ impl LmsClient {
             .filter_map(|v| {
                 let artist = v["artist"].as_str().filter(|s| !s.is_empty())?.to_string();
                 let id = Some(&v["artist_id"]).filter(|id| !id.is_null())?.clone();
-                Some(Artist { id, artist })
+                Some(Artist { id, artist, textkey: Value::Null })
             })
             .filter(|a| seen.insert(a.artist.to_lowercase()))
             .take(limit)
@@ -520,7 +548,7 @@ impl LmsClient {
                 json!(0),
                 json!(limit),
                 json!("sort:new"),
-                json!("tags:alj"),
+                json!(TAG_ALBUMS),
             ],
             "albums_loop",
         )
@@ -529,9 +557,10 @@ impl LmsClient {
 
     /// Resolve a representative cover-art URL for an artist by looking up the coverid of their
     /// first album. Works for primary album artists and featured contributors alike (LMS returns
-    /// an album the artist appears on). Returns `None` when the artist has no resolvable art.
-    pub async fn get_artist_artwork(&self, artist_id: &str) -> Option<String> {
-        let mut result = self
+    /// an album the artist appears on). Returns `None` when the artist has no resolvable art, and
+    /// how many albums the artist has.
+    pub async fn get_artist_artwork(&self, artist_id: &str) -> (Option<String>, Option<u64>) {
+        let reply = self
             .rpc(
                 "",
                 &[
@@ -542,16 +571,11 @@ impl LmsClient {
                     json!("tags:j"),
                 ],
             )
-            .await
-            .ok()?;
-        let albums = take_array(&mut result, "albums_loop");
-        let cover_id =
-            crate::utils::json_id_to_opt_string(&albums.first()?["artwork_track_id"])?;
-        Some(crate::utils::music_image_url(
-            &self.server_base_url(),
-            cover_id,
-            "cover.jpg",
-        ))
+            .await;
+        let Ok(result) = reply else { return (None, None) };
+        let cover_id = crate::utils::json_id_to_opt_string(&result["albums_loop"][0]["artwork_track_id"]);
+        let url = cover_id.map(|id| crate::utils::music_image_url(&self.server_base_url(), id, "cover.jpg"));
+        (url, as_u64_loose(&result["count"]))
     }
 
     pub async fn get_tracks(&self, album_id: &str) -> Result<Vec<Track>> {
@@ -564,7 +588,7 @@ impl LmsClient {
                 // `titles` defaults to sort:title (alphabetical), so ask for disc/track
                 // order explicitly or the album view lists its tracks alphabetically.
                 json!("sort:tracknum"),
-                json!("tags:adlt"),
+                json!(TAG_TRACKS),
             ],
             "titles_loop",
         )
@@ -915,6 +939,26 @@ impl LmsClient {
         Ok(())
     }
 
+    /// Move the song at queue position `from` so that it ends up at position `to`.
+    pub async fn move_queue_item(&self, player_id: &str, from: usize, to: usize) -> Result<()> {
+        self.control(player_id, &[json!("playlist"), json!("move"), json!(from), json!(to)]).await
+    }
+
+    /// Save the player's queue as a playlist, replacing one of the same name.
+    pub async fn save_queue(&self, player_id: &str, name: &str) -> Result<()> {
+        let params = [json!("playlist"), json!("save"), json!(name), json!("silent:1")];
+        let result = self.rpc(player_id, &params).await?;
+        if as_u64_loose(&result["writeError"]).unwrap_or(0) > 0 {
+            return Err(anyhow!("the server could not write the playlist"));
+        }
+        Ok(())
+    }
+
+    /// Turn the player off after `secs` seconds; 0 cancels the timer.
+    pub async fn set_sleep(&self, player_id: &str, secs: u32) -> Result<()> {
+        self.control(player_id, &[json!("sleep"), json!(secs)]).await
+    }
+
     /// Remove all items before `idx` by repeatedly deleting index 0.
     pub async fn delete_queue_items_before(&self, player_id: &str, idx: usize) -> Result<()> {
         for _ in 0..idx {
@@ -977,8 +1021,9 @@ impl LmsClient {
     /// Resolve a representative cover URL for a music folder by finding the first track inside it
     /// (descending through up to a few levels of leading subfolders for album-of-discs layouts).
     /// Folder rows carry no coverid of their own, so this is the "use the first track's art"
-    /// fallback. Returns `None` when no track with art is found.
-    pub async fn get_folder_artwork(&self, folder_id: u32) -> Option<String> {
+    /// fallback. Returns `None` when no track with art is found. `count` receives the number of
+    /// items directly in the folder.
+    pub async fn get_folder_artwork(&self, folder_id: u32, count: &mut Option<u64>) -> Option<String> {
         let base = self.server_base_url();
         let mut current = folder_id;
         for _ in 0..4 {
@@ -995,6 +1040,9 @@ impl LmsClient {
                 )
                 .await
                 .ok()?;
+            if current == folder_id {
+                *count = as_u64_loose(&result["count"]);
+            }
             let items = take_array(&mut result, "folder_loop");
             // First track wins — prefer its coverid, falling back to the track id (which LMS also
             // resolves to the same art).
@@ -1065,6 +1113,38 @@ impl LmsClient {
             .collect())
     }
 
+    /// The search command returns only names, so look up the rest. Whatever the server doesn't
+    /// return here stays as it was found.
+    async fn album_details(&self, found: Vec<Album>) -> Vec<Album> {
+        if found.is_empty() {
+            return found;
+        }
+        let ids = join_ids(found.iter().map(|a| &a.id));
+        let params =
+            [json!("albums"), json!(0), json!(LIMIT_BROWSE), json!(format!("album_id:{ids}")), json!(TAG_ALBUMS)];
+        let full: Vec<Album> = self.fetch_list(&params, "albums_loop").await.unwrap_or_default();
+        let mut by_id: std::collections::HashMap<String, Album> =
+            full.into_iter().map(|a| (crate::utils::json_id_to_string(&a.id), a)).collect();
+        found.into_iter().map(|a| by_id.remove(&crate::utils::json_id_to_string(&a.id)).unwrap_or(a)).collect()
+    }
+
+    /// [`Self::album_details`] for tracks.
+    async fn track_details(&self, found: Vec<Track>) -> Vec<Track> {
+        if found.is_empty() {
+            return found;
+        }
+        let ids = join_ids(found.iter().filter_map(|t| t.id.as_ref()));
+        let params =
+            [json!("titles"), json!(0), json!(LIMIT_BROWSE), json!(format!("track_id:{ids}")), json!(TAG_TRACKS)];
+        let full: Vec<Track> = self.fetch_list(&params, "titles_loop").await.unwrap_or_default();
+        let mut by_id: std::collections::HashMap<String, Track> =
+            full.into_iter().map(|t| (crate::utils::extract_id(t.id.as_ref()), t)).collect();
+        found
+            .into_iter()
+            .map(|t| by_id.remove(&crate::utils::extract_id(t.id.as_ref())).unwrap_or(t))
+            .collect()
+    }
+
     pub async fn search_library(
         &self,
         query: &str,
@@ -1090,7 +1170,7 @@ impl LmsClient {
                 if id.is_null() {
                     return None;
                 }
-                Some(Artist { id, artist: name })
+                Some(Artist { id, artist: name, textkey: Value::Null })
             });
 
             let albums = map_loop(&result, "albums_loop", |v| {
@@ -1104,6 +1184,9 @@ impl LmsClient {
                     album: name,
                     artist: v["artist"].as_str().map(String::from),
                     artwork_track_id: v["artwork_track_id"].as_str().map(String::from),
+                    artist_id: None,
+                    year: Value::Null,
+                    textkey: Value::Null,
                 })
             });
 
@@ -1119,12 +1202,14 @@ impl LmsClient {
                     artist: v["artist"].as_str().map(String::from),
                     album: v["album"].as_str().map(String::from),
                     duration: v["duration"].as_f64(),
+                    album_id: None,
+                    artist_id: None,
                     artwork_url: None,
                     pos: None,
                 })
             });
 
-
+            let (albums, tracks) = tokio::join!(self.album_details(albums), self.track_details(tracks));
             return Ok((artists, albums, tracks, playlists));
         }
 
@@ -1288,6 +1373,10 @@ fn parse_browse_item(v: &Value, base: &str, default_cmd: &str) -> RadioItem {
         has_items: !untyped_audio_leaf && v["hasitems"].as_u64().unwrap_or(0) > 0,
         is_audio,
     }
+}
+
+fn join_ids<'a>(ids: impl Iterator<Item = &'a Value>) -> String {
+    ids.map(crate::utils::json_id_to_string).collect::<Vec<_>>().join(",")
 }
 
 /// Build the common XMLBrowser parameter list: `<cmd> items 0 LIMIT_BROWSE want_url:1`,
@@ -1578,6 +1667,25 @@ mod tests {
         assert_eq!(duration_secs(&json!("1:02:35")), Some(3755.0));
         assert_eq!(duration_secs(&json!("")), None);
         assert_eq!(duration_secs(&Value::Null), None);
+    }
+
+    // Regression: "Greatest Hits" was listed without saying whose, as the search returns names only.
+    #[tokio::test]
+    async fn search_results_come_with_their_artist() {
+        let lms = MockLms::start_with(|params| match params[1][0].as_str() {
+            Some("search") => json!({
+                "albums_loop": [{"album_id": 1, "album": "Greatest Hits"}, {"album_id": 2, "album": "Gone"}],
+                "tracks_loop": [{"track_id": 5, "track": "Hit"}],
+            }),
+            Some("albums") => json!({"albums_loop": [{"id": 1, "album": "Greatest Hits", "artist": "Queen", "year": "1981"}]}),
+            Some("titles") => json!({"titles_loop": [{"id": 5, "title": "Hit", "artist": "Queen", "album_id": "1"}]}),
+            _ => json!({}),
+        })
+        .await;
+        let (_, albums, tracks, _) = LmsClient::new(lms.url(), None).search_library("hit").await.unwrap();
+        assert_eq!(albums.iter().map(Album::subtitle).collect::<Vec<_>>(), ["Queen · 1981", ""]);
+        assert_eq!(tracks[0].artist.as_deref(), Some("Queen"));
+        assert!(lms.calls().iter().any(|c| c[1][3] == "album_id:1,2"));
     }
 
     // Regression: one item the app couldn't read emptied the whole list.

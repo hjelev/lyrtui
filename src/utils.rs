@@ -143,6 +143,7 @@ pub fn compute_parent_labels(app: &App) -> (Option<String>, Option<String>) {
                 .iter()
                 .find(|a| json_id_to_string(&a.id) == *id)
                 .map(|a| a.album.clone())
+                .or_else(|| app.tracks.first()?.album.clone())
                 .unwrap_or_else(|| "album".to_string());
             queue_labels(&name, false)
         }
@@ -217,7 +218,9 @@ pub fn is_main_item_playable(app: &App) -> bool {
 }
 
 pub fn thumb_range(term_h: u16, state: &ListState, app: &App) -> std::ops::Range<usize> {
-    let inner_h = term_h.saturating_sub(13);
+    // Besides the list: the bar, the footer and the panel's two borders.
+    let bar_h = if app.full_art_mode { 8 } else { app.status_height };
+    let inner_h = term_h.saturating_sub(bar_h + 3);
     let visible = ((inner_h / 2) as usize).max(1);
     let offset = state.offset();
     let end = (offset + visible + 5).min(main_list_len(app));
@@ -231,10 +234,54 @@ pub fn has_overlay(app: &App) -> bool {
         || app.config_modal.is_some()
         || app.context_menu.is_some()
         || app.sync_modal.is_some()
+        || app.save_queue.is_some()
 }
 
 pub fn update_status_height(app: &mut App, term_height: u16, base_height: u16) {
-    app.status_height = (term_height / 3).max(base_height);
+    app.status_height = if term_height < 30 {
+        COMPACT_STATUS_HEIGHT
+    } else {
+        // The full layout needs six rows and its borders.
+        (term_height / 3).max(base_height).max(8)
+    };
+}
+
+/// Height of the Now Playing bar on short terminals: three rows and the borders.
+pub const COMPACT_STATUS_HEIGHT: u16 = 5;
+
+/// The character the list entry at `idx` is sorted under, for jumping to a letter.
+pub fn initial_at(app: &App, idx: usize) -> Option<char> {
+    // The server leaves these out when it sorts; its default list.
+    fn sort_name(name: &str) -> &str {
+        const ARTICLES: [&str; 7] = ["the", "el", "la", "los", "las", "le", "les"];
+        match name.split_once(' ') {
+            Some((first, rest)) if ARTICLES.contains(&first.to_lowercase().as_str()) => rest,
+            _ => name,
+        }
+    }
+    fn keyed(textkey: &serde_json::Value, name: &str) -> String {
+        json_id_to_opt_string(textkey).filter(|k| !k.is_empty()).unwrap_or_else(|| sort_name(name).into())
+    }
+    let name: String = if let Some(artists) = app.view_artists() {
+        artists.get(idx).map(|a| keyed(&a.textkey, &a.artist))?
+    } else if let Some(albums) = app.view_albums() {
+        albums.get(idx).map(|a| keyed(&a.textkey, &a.album))?
+    } else {
+        match &app.main_view {
+            MainView::Library(LibraryView::Tracks { album_id: None }) => {
+                sort_name(&app.tracks.get(idx)?.title).into()
+            }
+            MainView::Library(LibraryView::Tracks { .. }) => app.tracks.get(idx)?.title.clone(),
+            MainView::Library(LibraryView::Playlists) => sort_name(&app.playlists.get(idx)?.name).into(),
+            MainView::Library(LibraryView::Folder { .. }) => app.folder_items.get(idx)?.filename.clone(),
+            MainView::Queue => app.queue.get(idx)?.title.clone(),
+            MainView::Radio => app.radio_items.get(idx)?.name.clone(),
+            MainView::Apps => app.app_items.get(idx)?.name.clone(),
+            MainView::Favourites => app.fav_items.get(idx)?.name.clone(),
+            _ => return None,
+        }
+    };
+    name.chars().find(|c| c.is_alphanumeric()).or_else(|| name.chars().next())
 }
 
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {

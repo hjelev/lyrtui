@@ -45,7 +45,7 @@ pub fn is_filterable(view: &MainView) -> bool {
 }
 
 /// Clone the full Vec backing `view` into a [`FilterBackup`]. `None` for non-filterable views.
-fn snapshot_view(app: &App, view: &MainView) -> Option<FilterBackup> {
+pub fn snapshot_view(app: &App, view: &MainView) -> Option<FilterBackup> {
     Some(match view {
         MainView::Library(LibraryView::Artists) => FilterBackup::Artists(app.artists.clone()),
         MainView::Library(LibraryView::AlbumArtists) => {

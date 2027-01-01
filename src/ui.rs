@@ -53,6 +53,8 @@ pub fn players_row_layout(area: Rect, use_nerd_icons: bool) -> PlayersRowLayout 
     }
 }
 
+/// Plain text: the terminal's own colour, which is readable on light and dark themes.
+const TEXT_FG: Color = Color::Reset;
 const PILL_BG_FOCUSED: Color = Color::Rgb(45, 100, 170);
 const PILL_FG_FOCUSED: Color = Color::Rgb(220, 235, 255);
 const PILL_BG_UNFOCUSED: Color = Color::Rgb(50, 50, 68);
@@ -466,9 +468,22 @@ fn statusbar_areas(area: Rect, app: &App) -> (Rect, Rect) {
     split_statusbar(app, inner)
 }
 
-/// The rows of the track info: [title, artist, album, spacer, controls, empty, progress].
-fn statusbar_info_rows(info: Rect) -> std::rc::Rc<[Rect]> {
-    Layout::default()
+/// The rows of the track info: [title, artist, album, spacer, controls, empty, progress]. On a
+/// short terminal the progress bar sits beside the controls, and the album, which then has no
+/// height, shares the artist's row.
+fn statusbar_info_rows(info: Rect) -> [Rect; 7] {
+    if info.height < 6 {
+        let row = |i: u16| Rect { y: info.y + i, height: u16::from(i < info.height), ..info };
+        // Without the volume buttons where the progress bar would get too short.
+        let controls_w = if info.width < 60 { 26 } else { 35 };
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(controls_w), Constraint::Length(2), Constraint::Min(0)])
+            .split(row(2));
+        let none = Rect { height: 0, ..info };
+        return [row(0), row(1), none, none, cols[0], none, cols[2]];
+    }
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // [0] title
@@ -479,7 +494,8 @@ fn statusbar_info_rows(info: Rect) -> std::rc::Rc<[Rect]> {
             Constraint::Length(1), // [5] empty line
             Constraint::Length(1), // [6] progress bar
         ])
-        .split(info)
+        .split(info);
+    std::array::from_fn(|i| rows[i])
 }
 
 /// Returns the six clickable button rects in the Now Playing controls row: [Prev, PlayPause, Stop, Next, Shuffle, Repeat].
@@ -503,7 +519,8 @@ pub fn compute_statusbar_control_rects(area: Rect, app: &App) -> [Rect; 8] {
                 + sep
                 + ((i - 6) as u16) * (btn_w + gap)
         };
-        Rect::new(x, ctrl.y, btn_w, 1)
+        // A button that doesn't fit isn't drawn, so it can't be clicked either.
+        Rect::new(x, ctrl.y, if x + btn_w <= ctrl.right() { btn_w } else { 0 }, 1)
     })
 }
 
@@ -609,6 +626,10 @@ pub fn draw(
 
     if app.context_menu.is_some() {
         draw_context_menu(f, app, area);
+    }
+
+    if let Some(dialog) = &app.save_queue {
+        draw_save_queue(f, app, dialog, area);
     }
 }
 
@@ -994,7 +1015,7 @@ fn track_row_item(
     } else {
         (
             Style::default().fg(mid),
-            Style::default().fg(Color::White),
+            Style::default().fg(TEXT_FG),
             Style::default().fg(mid),
         )
     };
@@ -1074,6 +1095,15 @@ fn render_two_row_view(
     );
 }
 
+/// "12 albums" for an artist, or `unknown` until the count has arrived.
+fn album_count(app: &App, artist_id: &serde_json::Value, unknown: &str) -> String {
+    match app.artist_album_counts.get(&utils::json_id_to_string(artist_id)) {
+        Some(1) => "1 album".to_string(),
+        Some(n) => format!("{n} albums"),
+        None => unknown.to_string(),
+    }
+}
+
 fn draw_library(
     f: &mut Frame,
     app: &App,
@@ -1093,7 +1123,7 @@ fn draw_library(
                 RowItem {
                     thumb_url: crate::utils::artist_artwork_url(app, &a.id),
                     line1: nerd_line(app, "\u{F007} ", a.artist.clone()), // nf-fa-user
-                    line2: Line::from(Span::styled("artist", Style::default().fg(mid))),
+                    line2: Line::from(Span::styled(album_count(app, &a.id, "artist"), Style::default().fg(mid))),
                     duration: None,
                 }
             }, false, state, thumbnails);
@@ -1106,7 +1136,7 @@ fn draw_library(
                 RowItem {
                     thumb_url: crate::utils::artist_artwork_url(app, &a.id),
                     line1: nerd_line(app, "\u{F2BD} ", a.artist.clone()), // nf-fa-user_circle
-                    line2: Line::from(Span::styled("album artist", Style::default().fg(mid))),
+                    line2: Line::from(Span::styled(album_count(app, &a.id, "album artist"), Style::default().fg(mid))),
                     duration: None,
                 }
             }, false, state, thumbnails);
@@ -1116,11 +1146,11 @@ fn draw_library(
             let title = format!(" Albums ({}) ", total);
             render_two_row_view(f, app, area, &title, total, |i| {
                 let a = &app.albums[i];
-                let sub = a.artist.as_deref().unwrap_or("Unknown Artist");
+                let sub = a.subtitle();
                 RowItem {
                     thumb_url: Some(a.cover_url(base)),
                     line1: nerd_line(app, "\u{EDE9} ", a.album.clone()), // nf-fa-compact_disc
-                    line2: Line::from(Span::styled(sub.to_string(), Style::default().fg(mid))),
+                    line2: Line::from(Span::styled(sub, Style::default().fg(mid))),
                     duration: None,
                 }
             }, app.is_loading(), state, thumbnails);
@@ -1165,9 +1195,13 @@ fn draw_library(
                     ),
                     FolderItemType::Folder => (
                         if app.use_nerd_icons { "\u{F07B} " } else { "▸ " },
-                        Color::White,
+                        TEXT_FG,
                         app.folder_artwork.get(&item.id).cloned().flatten(),
-                        "folder".to_string(),
+                        match app.folder_item_counts.get(&item.id) {
+                            Some(1) => "1 item".to_string(),
+                            Some(n) => format!("{n} items"),
+                            None => "folder".to_string(),
+                        },
                         None,
                     ),
                     FolderItemType::Playlist => (
@@ -1215,7 +1249,7 @@ fn draw_library(
                     thumb_url: crate::utils::artist_artwork_url(app, &a.id),
                     line1: nerd_line(app, "\u{F007} ", a.artist.clone()), // nf-fa-user
                     line2: Line::from(Span::styled(
-                        "recently played",
+                        album_count(app, &a.id, "recently played"),
                         Style::default().fg(mid),
                     )),
                     duration: None,
@@ -1227,11 +1261,11 @@ fn draw_library(
             let title = format!(" New Music ({}) ", total);
             render_two_row_view(f, app, area, &title, total, |i| {
                 let a = &app.new_music[i];
-                let sub = a.artist.as_deref().unwrap_or("Unknown Artist");
+                let sub = a.subtitle();
                 RowItem {
                     thumb_url: Some(a.cover_url(base)),
                     line1: nerd_line(app, "\u{EDE9} ", a.album.clone()), // nf-fa-compact_disc
-                    line2: Line::from(Span::styled(sub.to_string(), Style::default().fg(mid))),
+                    line2: Line::from(Span::styled(sub, Style::default().fg(mid))),
                     duration: None,
                 }
             }, app.is_loading(), state, thumbnails);
@@ -1426,7 +1460,7 @@ fn draw_players(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
         } else if active {
             Color::Green
         } else if powered {
-            Color::White
+            TEXT_FG
         } else {
             mid
         };
@@ -1518,14 +1552,14 @@ fn draw_browse_list(
             let item = &items[i];
             let (icon, icon_fg): (&str, Color) = match (nerd, item.is_playable()) {
                 (true, true) => ("\u{F130} ", focus_border_color(accent)), // nf-fa-microphone
-                (true, false) => ("\u{F07B} ", Color::White),              // nf-fa-folder
+                (true, false) => ("\u{F07B} ", TEXT_FG),              // nf-fa-folder
                 (false, true) => ("▶ ", focus_border_color(accent)),
-                (false, false) => ("▸ ", Color::White),
+                (false, false) => ("▸ ", TEXT_FG),
             };
             let name_fg = if tint_playable_name {
                 icon_fg
             } else {
-                Color::White
+                TEXT_FG
             };
             RowItem {
                 thumb_url: item.artwork_url.clone(),
@@ -1534,7 +1568,9 @@ fn draw_browse_list(
                     Style::default().fg(name_fg),
                 )),
                 line2: Line::from(Span::styled(
-                    if item.is_playable() {
+                    if item.item_type == "playlist" {
+                        "playlist"
+                    } else if item.is_playable() {
                         "stream"
                     } else {
                         "folder"
@@ -1635,7 +1671,7 @@ fn search_row(
     (
         Line::from(vec![
             Span::styled(icon, Style::default().fg(icon_color)),
-            Span::styled(name, Style::default().fg(Color::White)),
+            Span::styled(name, Style::default().fg(TEXT_FG)),
         ]),
         Line::from(Span::styled(subtitle, Style::default().fg(mid))),
         duration,
@@ -1665,7 +1701,7 @@ fn render_search_input(
         block = block.title(Span::styled(title, border_style));
     }
     let input = Paragraph::new(format!(" {} {}", search_icon, query))
-        .style(Style::default().fg(Color::White))
+        .style(Style::default().fg(TEXT_FG))
         .block(block);
     f.render_widget(input, area);
     if active {
@@ -1817,7 +1853,10 @@ fn draw_search(
                 icon_artist(app.use_nerd_icons),
                 focus_border_color(accent),
                 a.artist.clone(),
-                "artist".to_string(),
+                match app.artist_album_counts.contains_key(&utils::json_id_to_string(&a.id)) {
+                    true => format!("artist  {}", album_count(app, &a.id, "")),
+                    false => "artist".to_string(),
+                },
                 None,
                 mid,
             ),
@@ -1825,7 +1864,7 @@ fn draw_search(
                 icon_album(app.use_nerd_icons),
                 focus_border_color(accent),
                 alb.album.clone(),
-                format!("album  {}", alb.artist.as_deref().unwrap_or("")),
+                format!("album  {}", alb.subtitle()),
                 None,
                 mid,
             ),
@@ -1833,7 +1872,11 @@ fn draw_search(
                 "▶ ",
                 focus_border_color(accent),
                 t.title.clone(),
-                t.artist.as_deref().unwrap_or("").to_string(),
+                [&t.artist, &t.album]
+                    .into_iter()
+                    .filter_map(|s| s.as_deref().filter(|s| !s.is_empty()))
+                    .collect::<Vec<_>>()
+                    .join(" — "),
                 t.duration.map(format_duration),
                 mid,
             ),
@@ -1959,7 +2002,7 @@ fn draw_app_search(
             thumb_url: item.artwork_url.clone(),
             line1: Line::from(vec![
                 Span::styled(icon, Style::default().fg(icon_color)),
-                Span::styled(item.name.clone(), Style::default().fg(Color::White)),
+                Span::styled(item.name.clone(), Style::default().fg(TEXT_FG)),
             ]),
             line2: Line::from(Span::styled(
                 type_label.to_string(),
@@ -1993,6 +2036,7 @@ const HELP_LEFT: &[HelpSection] = &[
             ("k / ↑", "Move up"),
             ("PgDn / PgUp", "Move by a page"),
             ("Home / End", "Jump to top / bottom"),
+            ("g + letter", "Jump to entries with that letter"),
             ("Enter / l", "Open, or show an item's actions"),
             ("Esc / h", "Back"),
             ("← / →", "Focus sidebar / list"),
@@ -2011,6 +2055,7 @@ const HELP_LEFT: &[HelpSection] = &[
             ("m", "Mute / unmute"),
             ("s", "Toggle shuffle"),
             ("r", "Repeat: off → song → queue → ∞"),
+            ("z", "Sleep timer"),
         ],
     ),
 ];
@@ -2022,6 +2067,9 @@ const HELP_RIGHT: &[HelpSection] = &[
             ("a", "Add selected item to queue"),
             ("d / Del", "Remove selected item from queue"),
             ("x", "Clear queue"),
+            ("J / K", "Move song down / up in queue"),
+            ("w", "Save queue as playlist"),
+            ("o / O", "Go to the song's album / artist"),
             ("/", "Filter the list (Esc clears)"),
         ],
     ),
@@ -2129,7 +2177,7 @@ fn help_lines(sections: &[HelpSection], width: usize, accent: Color, mid: Color)
             for (i, part) in wrap_words(desc, width.saturating_sub(HELP_KEY_W)).into_iter().enumerate() {
                 let key = if i == 0 { format!("  {key}") } else { String::new() };
                 lines.push(Line::from(vec![
-                    Span::styled(format!("{key:<HELP_KEY_W$}"), Style::default().fg(Color::White)),
+                    Span::styled(format!("{key:<HELP_KEY_W$}"), Style::default().fg(TEXT_FG)),
                     Span::styled(part, Style::default().fg(mid)),
                 ]));
             }
@@ -2170,6 +2218,9 @@ fn footer_hints(app: &App) -> (Vec<Hint>, &'static [Hint]) {
     }
     playback.push(("+/-", "vol"));
 
+    if app.letter_jump {
+        return (vec![("a-z", "jump to that letter"), ("Esc", "cancel")], TYPING);
+    }
     if app.full_art_mode {
         // "exit art" stays first: that spot is clickable.
         let own = [("`", "exit art"), ("Enter", "play"), ("d", "remove")];
@@ -2197,11 +2248,15 @@ fn footer_hints(app: &App) -> (Vec<Hint>, &'static [Hint]) {
             MainView::MyMusic => hints.push(enter),
             MainView::RandomMix | MainView::DontStopTheMusic => hints.push(("Enter", "select")),
             MainView::Library(_) | MainView::Radio | MainView::Apps | MainView::Favourites => {
-                hints.extend([enter, ("a", "add to queue"), ("/", "filter")]);
+                hints.extend([enter, ("a", "add to queue"), ("/", "filter"), ("g", "letter")]);
+                if matches!(app.main_view, MainView::Library(LibraryView::Tracks { .. })) {
+                    hints.push(("o/O", "album/artist"));
+                }
             }
             MainView::Queue if app.queue.is_empty() => {}
             MainView::Queue => {
                 hints.extend([enter, ("d", "remove"), ("x", "clear"), ("/", "filter")]);
+                hints.extend([("J/K", "move"), ("w", "save"), ("o/O", "album/artist")]);
             }
             MainView::Players => hints.extend([
                 ("Enter", "select"),
@@ -2223,7 +2278,7 @@ fn footer_hints(app: &App) -> (Vec<Hint>, &'static [Hint]) {
         }
     }
     hints.extend(playback);
-    hints.extend([("`", "art mode"), ("c", "config")]);
+    hints.extend([("`", "art mode"), ("z", "sleep"), ("c", "config")]);
     (hints, ANYWHERE)
 }
 
@@ -2327,6 +2382,16 @@ fn now_playing_block<'a>(
     block
 }
 
+/// Title of the Now Playing panel, with the time left on the sleep timer.
+fn now_playing_title(app: &App, width: u16) -> String {
+    match app.now_playing.as_ref().and_then(|np| np.sleep_in) {
+        // The player's name is in the middle of the same line.
+        Some(secs) if width < 80 => format!(" Sleep {}m ", (secs / 60.0).ceil()),
+        Some(secs) => format!(" Now Playing · sleep {}m ", (secs / 60.0).ceil()),
+        None => " Now Playing ".to_string(),
+    }
+}
+
 fn draw_statusbar(f: &mut Frame, app: &App, area: Rect, album_art: Option<&mut StatefulProtocol>) {
     let player_name = app
         .active_player
@@ -2337,9 +2402,7 @@ fn draw_statusbar(f: &mut Frame, app: &App, area: Rect, album_art: Option<&mut S
     let mid = mid_accent_color(app.effective_accent());
     let accent = focus_border_color(app.effective_accent());
     let player_icon = icon_player_dot(app.use_nerd_icons);
-    let left_title = Line::from(vec![
-        Span::styled(" Now Playing ".to_string(), Style::default().fg(accent)),
-    ]);
+    let left_title = Line::styled(now_playing_title(app, area.width), Style::default().fg(accent));
     let center_title = Line::from(vec![
         Span::styled(format!(" {} ", player_icon), Style::default().fg(mid)),
         Span::styled(format!("{} ", player_name), Style::default().fg(accent)),
@@ -2399,8 +2462,9 @@ fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, 
                 Constraint::Length(1), // [8] progress bar
             ])
             .split(area)
+            .to_vec()
     } else {
-        statusbar_info_rows(area)
+        statusbar_info_rows(area).to_vec()
     };
     let ctrl_row = if bigscreen { 6 } else { 4 };
     let progress_row = if bigscreen { 8 } else { 6 };
@@ -2479,13 +2543,19 @@ fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, 
         };
         details.push((label, text));
     }
-    for ((label, text), row) in details.into_iter().zip([rows[1], rows[2]]) {
-        let line = Line::from(vec![
+    let mut lines = details.into_iter().map(|(label, text)| {
+        vec![
             Span::raw(indent),
             Span::styled(label, Style::default().fg(mid)),
             Span::styled(text, Style::default().fg(accent)),
-        ]);
-        f.render_widget(Paragraph::new(line), row);
+        ]
+    });
+    if rows[2].height == 0 {
+        f.render_widget(Paragraph::new(Line::from(lines.flatten().collect::<Vec<_>>())), rows[1]);
+    } else {
+        for row in [rows[1], rows[2]] {
+            f.render_widget(Paragraph::new(Line::from(lines.next().unwrap_or_default())), row);
+        }
     }
 
     if bigscreen {
@@ -2819,9 +2889,7 @@ fn draw_full_art_mode(
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Now Playing".to_string());
     let player_icon = icon_player_dot(app.use_nerd_icons);
-    let left_title = Line::from(vec![
-        Span::styled(" Now Playing ".to_string(), Style::default().fg(fc)),
-    ]);
+    let left_title = Line::styled(now_playing_title(app, info_area.width), Style::default().fg(fc));
     let center_title = Line::from(vec![
         Span::styled(format!(" {} ", player_icon), Style::default().fg(mid)),
         Span::styled(format!("{} ", player_name), Style::default().fg(fc)),
@@ -2928,6 +2996,10 @@ fn draw_windowed_rows(
         if is_sel {
             // The accent-tinted second line all but vanishes on the cursor's background.
             for span in &mut item.line2.spans {
+                span.style.fg = None;
+            }
+            // The cursor has a dark background whatever the theme, so plain text takes its colour.
+            for span in item.line1.spans.iter_mut().filter(|s| s.style.fg == Some(TEXT_FG)) {
                 span.style.fg = None;
             }
         }
@@ -3084,7 +3156,7 @@ fn render_pill_dialog_button(
         let style = if selected {
             Style::default().fg(Color::Black).bg(accent_color).bold()
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(TEXT_FG)
         };
         Line::from(Span::styled(format!("[ {} ]", label), style))
     };
@@ -3403,12 +3475,52 @@ pub fn compute_context_menu_rect(area: Rect, option_count: usize) -> Rect {
     centered_rect_abs(44, (option_count + 2) as u16, area)
 }
 
+/// `text` without emoji, cut to `cols` columns.
+fn fit_title(text: &str, cols: usize) -> String {
+    fit_to_cols(strip_emoji(text).trim(), cols).trim_end().to_string()
+}
+
+pub fn compute_save_queue_rect(area: Rect) -> Rect {
+    centered_rect_abs(50, 5, area)
+}
+
+fn draw_save_queue(f: &mut Frame, app: &App, dialog: &crate::app::SaveQueue, area: Rect) {
+    let popup = compute_save_queue_rect(area);
+    f.render_widget(Clear, popup);
+    let accent = focus_border_color(app.effective_accent());
+    let block = styled_block(" Save queue as playlist ", Style::default().fg(accent), accent);
+    let inner = render_bordered_panel(f, block, popup);
+    let field = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), inner.height.min(1));
+
+    // Scrolled so that the cursor stays in view.
+    let before: String = dialog.name.chars().take(dialog.cursor).collect();
+    let cursor = Line::raw(before).width() as u16;
+    let scroll = (cursor + 1).saturating_sub(field.width);
+    f.render_widget(
+        Paragraph::new(format!("{} ", dialog.name))
+            .style(Style::default().add_modifier(Modifier::UNDERLINED))
+            .scroll((0, scroll)),
+        field,
+    );
+    f.set_cursor_position((field.x + cursor - scroll, field.y));
+
+    let (note, color) = if dialog.replace {
+        ("That playlist exists. Enter replaces it.", Color::Red)
+    } else {
+        ("Enter save   Esc cancel", mid_accent_color(app.effective_accent()))
+    };
+    if inner.height > 2 {
+        let row = Rect::new(field.x, inner.y + 2, field.width, 1);
+        f.render_widget(Paragraph::new(note).style(Style::default().fg(color)), row);
+    }
+}
+
 fn draw_context_menu(f: &mut Frame, app: &App, area: Rect) {
     let Some(menu) = &app.context_menu else {
         return;
     };
 
-    let popup = compute_context_menu_rect(area, menu.option_count());
+    let popup = compute_context_menu_rect(area, menu.options.len());
     f.render_widget(Clear, popup);
 
     let accent = focus_border_color(app.effective_accent());
@@ -3418,16 +3530,16 @@ fn draw_context_menu(f: &mut Frame, app: &App, area: Rect) {
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(accent))
         .title_style(Style::default().fg(accent))
-        .title(" What do you want to do? ");
+        .title(format!(" {} ", fit_title(&menu.title, popup.width.saturating_sub(4) as usize)));
 
     let inner = render_bordered_panel(f, block, popup);
 
-    let options = menu.options();
-    let last = options.len() - 1;
-    let items: Vec<ListItem> = options
+    let last = menu.options.len() - 1;
+    let items: Vec<ListItem> = menu
+        .options
         .iter()
         .enumerate()
-        .map(|(i, o)| {
+        .map(|(i, (_, o))| {
             if i == menu.selected {
                 ListItem::new(Line::from(vec![
                     pill_endcap_left(pill_bg, app.use_nerd_icons),
@@ -3540,7 +3652,7 @@ fn draw_confirm_clear_queue(
         queue_len, song_word
     ))
     .alignment(Alignment::Center)
-    .style(Style::default().fg(Color::White));
+    .style(Style::default().fg(TEXT_FG));
     f.render_widget(msg, rows[1]);
 
     render_two_button_dialog(f, rows[3], selected_button, ac, "OK", "Cancel", nerd);
@@ -3582,7 +3694,7 @@ fn draw_confirm_quit(f: &mut Frame, selected_button: u8, accent: Option<[u8; 3]>
 
     let msg = Paragraph::new("Close lyrtui?")
         .alignment(Alignment::Center)
-        .style(Style::default().fg(Color::White));
+        .style(Style::default().fg(TEXT_FG));
     f.render_widget(msg, rows[1]);
 
     render_two_button_dialog(f, rows[3], selected_button, ac, "Quit", "Cancel", nerd);
@@ -3643,7 +3755,7 @@ fn draw_sync_modal(f: &mut Frame, modal: &SyncModal, accent: Option<[u8; 3]>, ar
         let checkbox = if checked { "[x]" } else { "[ ]" };
         let check_fg = if checked { ac } else { Color::DarkGray };
         let row_bg = if is_sel { PILL_BG_FOCUSED } else { Color::Reset };
-        let name_fg = if is_sel { PILL_FG_FOCUSED } else { Color::White };
+        let name_fg = if is_sel { PILL_FG_FOCUSED } else { TEXT_FG };
 
         let row_line = Line::from(vec![
             Span::styled(" ", Style::default().bg(row_bg)),
@@ -3664,12 +3776,12 @@ fn draw_sync_modal(f: &mut Frame, modal: &SyncModal, accent: Option<[u8; 3]>, ar
     let sync_style = if modal.focus_buttons && modal.selected_button == 0 {
         Style::default().fg(Color::Black).bg(ac).bold()
     } else {
-        Style::default().fg(Color::White)
+        Style::default().fg(TEXT_FG)
     };
     let cancel_style = if modal.focus_buttons && modal.selected_button == 1 {
         Style::default().fg(Color::Black).bg(ac).bold()
     } else {
-        Style::default().fg(Color::White)
+        Style::default().fg(TEXT_FG)
     };
 
     f.render_widget(
@@ -3757,7 +3869,7 @@ fn draw_confirm_delete_queue_item(
     f.render_widget(
         Paragraph::new(display_title)
             .alignment(Alignment::Center)
-            .style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+            .style(Style::default().fg(TEXT_FG).add_modifier(Modifier::BOLD)),
         rows[1],
     );
 
@@ -3793,7 +3905,7 @@ fn draw_confirm_delete_queue_item(
         } else if is_selected {
             Style::default().fg(ac).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(TEXT_FG)
         };
         f.render_widget(Paragraph::new(format!("{}{}", prefix, label)).style(style), rows[4 + i]);
     }
@@ -3926,7 +4038,7 @@ fn config_value_style(is_selected: bool, accent_bright: Color) -> Style {
     if is_selected {
         Style::default().fg(accent_bright).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::White)
+        Style::default().fg(TEXT_FG)
     }
 }
 
@@ -4069,7 +4181,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
                 format!("  {:>w$}: ", "Server version", w = CONFIG_LABEL_W),
                 Style::default().fg(accent_mid),
             ),
-            Span::styled(ver_text, Style::default().fg(Color::White)),
+            Span::styled(ver_text, Style::default().fg(TEXT_FG)),
         ]);
         f.render_widget(Paragraph::new(ver_line), rows[5]);
     }
@@ -4091,7 +4203,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
                 .fg(accent_bright)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(TEXT_FG)
         };
         let lbl_style = if selected {
             Style::default().fg(accent_bright)
@@ -4147,7 +4259,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
                 Style::default().fg(Color::Black).bg(accent_bright).bold(),
             )
         } else {
-            ("Scan Servers", Style::default().fg(Color::White))
+            ("Scan Servers", Style::default().fg(TEXT_FG))
         };
         let line = if nerd {
             let bg = if is_selected { accent_bright } else { PILL_BG_UNFOCUSED };
@@ -4179,7 +4291,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
                 "  (Enter to use)",
             )
         } else {
-            ("    ", Style::default().fg(Color::White), "")
+            ("    ", Style::default().fg(TEXT_FG), "")
         };
         let lbl_style = if is_selected {
             Style::default().fg(accent_bright)
@@ -4307,6 +4419,7 @@ mod tests {
             playlist_cur_index: Some(0),
             playlist_tracks: Some(1),
             playlist_timestamp: 1.0,
+            sleep_in: None,
         });
         app
     }
@@ -4327,6 +4440,63 @@ mod tests {
             let (x, y) = find(&frame, "Some Song").unwrap();
             assert!(title.y == y && title.x <= x && x < title.x + 4, "cover {cover:?}");
             assert_eq!(compute_statusbar_art_rect(area, &app).right() + 1, title.x);
+        }
+    }
+
+    #[test]
+    fn short_terminals_get_a_compact_bar_that_still_works() {
+        for (width, height) in [(60, 16), (80, 24), (120, 29)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut app = playing_app("Kitchen");
+            app.art_image_size = Some((600, 600));
+            let np = app.now_playing.as_mut().unwrap();
+            (np.artist, np.album, np.elapsed) = ("Ann".into(), "Disc".into(), 20.0);
+            utils::update_status_height(&mut app, height, 9);
+            let frame = render(&app, area);
+            let at = |s: &str| find(&frame, s).unwrap_or_else(|| panic!("{s} at {width}x{height}"));
+            assert_eq!(at("by Ann  from Disc").1, at("Some Song").1 + 1);
+            let rects = compute_statusbar_control_rects(area, &app);
+            assert_eq!((rects[2].x, rects[2].y), at(" ■ "));
+            let bar = compute_statusbar_progress_rect(area, &app);
+            assert_eq!(bar.y, at("0:20 / 3:20").1);
+            assert!(rects.iter().all(|r| r.width == 0 || r.right() <= bar.x), "{rects:?} {bar:?}");
+            assert_eq!(rects[7].width > 0, width >= 80);
+        }
+        let mut app = playing_app("Kitchen");
+        utils::update_status_height(&mut app, 30, 9);
+        assert_eq!(app.status_height, 10);
+    }
+
+    #[test]
+    fn rows_say_something_useful_below_the_name() {
+        let area = Rect::new(0, 0, 120, 50);
+        let mut app = connected_app();
+        app.focus_sidebar = false;
+        app.main_view = MainView::Library(LibraryView::Artists);
+        app.artists = serde_json::from_value(serde_json::json!([{"id": 1, "artist": "Ann"}, {"id": 2, "artist": "Bob"}])).unwrap();
+        app.artist_album_counts = [("1".to_string(), 12), ("2".to_string(), 1)].into();
+        let frame = render(&app, area);
+        assert!(find(&frame, "12 albums").is_some() && find(&frame, "1 album ").is_some());
+        app.main_view = MainView::Library(LibraryView::NewMusic);
+        app.new_music = serde_json::from_value(serde_json::json!([
+            {"id": 1, "album": "X", "artist": "Ann", "year": 1994}, {"id": 2, "album": "Y", "artist": "Bob", "year": 0},
+        ]))
+        .unwrap();
+        let frame = render(&app, area);
+        assert!(find(&frame, "Ann · 1994").is_some() && find(&frame, "Bob ·").is_none());
+    }
+
+    // White text can't be seen on a light theme.
+    #[test]
+    fn plain_text_uses_the_terminals_colour() {
+        let mut app = playing_app("Kitchen");
+        app.search_results = serde_json::from_value::<Vec<crate::api::Track>>(serde_json::json!([{"title": "a"}, {"title": "b"}]))
+            .unwrap().into_iter().map(SearchResultItem::Track).collect();
+        for view in [MainView::Help, MainView::Players, MainView::Search] {
+            app.main_view = view.clone();
+            let frame = render(&app, Rect::new(0, 0, 120, 50));
+            let bad = frame.content.iter().filter(|c| c.symbol() != " " && c.bg == Color::Reset && c.fg == Color::White);
+            assert_eq!(bad.count(), 0, "{view:?}");
         }
     }
 
@@ -4541,7 +4711,7 @@ mod tests {
         app.main_selected = 5; // neither row is highlighted
         let frame = render(&app, Rect::new(0, 0, 120, 50));
         let (x, y) = find(&frame, "Intro").unwrap();
-        assert_eq!((frame[(x, y)].fg, frame[(x, y + 2)].fg), (Color::White, Color::Green));
+        assert_eq!((frame[(x, y)].fg, frame[(x, y + 2)].fg), (Color::Reset, Color::Green));
     }
 
     fn state_with_offset(off: usize) -> ListState {

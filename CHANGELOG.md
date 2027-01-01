@@ -9,14 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `,` and `.` seek 10 seconds back and forward, `S` stops playback and `?` opens the help screen
+- `g` and a letter jumps to the entries starting with it
+- `o` / `O` and the action menu go to the album / artist of a song
+- `J` / `K` move a song in the queue, and `w` saves the queue as a playlist, asking before it replaces one
+- Sleep timer (`z`), with the time left shown in the Now Playing bar
 
 ### Changed
+- On terminals with fewer than 30 rows, the Now Playing bar is compact and leaves more room for the list
+- Artists show how many albums they have, albums their year and folders how many items they contain
+- The action menu is titled with the selected item
 - The bottom line lists the keys that work in the current view and always fits the terminal
 - `PgUp` / `PgDn` move by what is on screen instead of always 10 items
 - Radio streams show the time played and `LIVE` instead of `/ 0:00`, without bare labels for a missing artist or album
 
 ### Fixed
 - The second line of the selected row was almost invisible
+- Albums and songs found by the search were listed without their artist
+- Plain text was white, and so invisible on light terminal themes
 - Errors were shown in green like successes, and not at all in Big Art Mode
 - Playback, seek, volume, power and sync commands that failed gave no sign of it
 - The help screen was cut off on most terminals and missed several keys

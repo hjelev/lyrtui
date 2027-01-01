@@ -508,8 +508,8 @@ pub fn resolve_artist_art(
         let c = client.clone();
         let t = tx.clone();
         tokio::spawn(async move {
-            let url = c.get_artist_artwork(&artist_id).await;
-            let _ = t.send(AppMsg::ArtistArtworkResolved(artist_id, url)).await;
+            let (url, albums) = c.get_artist_artwork(&artist_id).await;
+            let _ = t.send(AppMsg::ArtistArtworkResolved(artist_id, url, albums)).await;
         });
     }
 }
@@ -529,8 +529,9 @@ pub fn resolve_folder_art(
         let c = client.clone();
         let t = tx.clone();
         tokio::spawn(async move {
-            let url = c.get_folder_artwork(folder_id).await;
-            let _ = t.send(AppMsg::FolderArtworkResolved(folder_id, url)).await;
+            let mut items = None;
+            let url = c.get_folder_artwork(folder_id, &mut items).await;
+            let _ = t.send(AppMsg::FolderArtworkResolved(folder_id, url, items)).await;
         });
     }
 }
