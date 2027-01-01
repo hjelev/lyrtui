@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -98,15 +99,18 @@ impl Config {
                 .with_context(|| format!("creating config dir {}", parent.display()))?;
         }
         let text = toml::to_string_pretty(self).with_context(|| "serializing config")?;
-        fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
-        // The file may hold a plaintext password — keep it owner-only.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("setting permissions on {}", path.display()))?;
+        // One save at a time: they share the temporary file's name.
+        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        // Write a new file and move it into place, so a crash or a full disk can't leave half a
+        // config behind. A config that is a symlink (e.g. into a dotfiles repo) stays one.
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let tmp = target.with_extension(format!("toml.{}.tmp", std::process::id()));
+        let written = write_private(&tmp, &text).and_then(|()| fs::rename(&tmp, &target));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
-        Ok(())
+        written.with_context(|| format!("writing {}", path.display()))
     }
 
     pub fn base_url(&self) -> String {
@@ -120,6 +124,19 @@ impl Config {
             .zip(self.password.as_ref())
             .map(|(u, p)| (u.clone(), p.clone()))
     }
+}
+
+/// Create `path` readable by its owner only, as the config may hold a plaintext password.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    // Left over from a crash, it could have other permissions.
+    let _ = fs::remove_file(path);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 pub fn config_path() -> PathBuf {
@@ -162,6 +179,29 @@ mod tests {
         assert_eq!(cfg.port, default_port());
         assert_eq!(cfg.image_protocol, default_image_protocol());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    // Saving moves a new file into place, which must not replace a symlink with a plain file, widen
+    // the permissions or leave anything else in the directory.
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_a_symlink_and_leaves_no_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_path("symlink");
+        let dir = path.parent().unwrap();
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let real = dir.join("dotfiles").join("lyrtui.toml");
+        fs::write(&real, "host = \"old\"\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+
+        Config { host: "new".into(), ..Config::default() }.save_to(&path).unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(Config::load_from(&real).unwrap().host, "new");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(dir.join("dotfiles")).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
