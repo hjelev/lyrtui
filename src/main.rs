@@ -114,10 +114,15 @@ Config file: ~/.config/lyrtui/config.toml
     let mut cfg = config::Config::load()?;
 
     // Run discovery if this is a first run (no config file) or auto_discover is on.
+    // A configured server that answers is kept.
     let config_file_exists = config::config_path().exists();
     if (!config_file_exists || cfg.auto_discover)
         && let Some((discovered_ip, discovered_port)) =
-            discovery::discover_lms(&cfg.broadcast_mask, Duration::from_secs(2))
+            discovery::discover_lms(
+                &cfg.broadcast_mask,
+                config_file_exists.then_some(cfg.host.as_str()),
+                Duration::from_secs(2),
+            )
     {
         cfg.host = discovered_ip;
         cfg.port = discovered_port;

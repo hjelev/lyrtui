@@ -27,7 +27,6 @@ fn list_index_at_row(row: u16, top: u16, bot: u16, offset: usize, row_h: u16) ->
     (row >= top && row < bot).then(|| offset + (row - top) as usize / row_h as usize)
 }
 
-
 const SEARCH_SCOPES: [SearchScope; 4] = [
     SearchScope::MyMusic,
     SearchScope::Radios,
@@ -2221,6 +2220,7 @@ fn activate_config_field(
                 modal.scan_attempted = true;
                 modal.discovered_servers.clear();
                 let mask = modal.broadcast_mask.clone();
+                let host = modal.host.clone();
                 let username = modal.username.clone();
                 let password = modal.password.clone();
                 let tx2 = tx.clone();
@@ -2234,11 +2234,10 @@ fn activate_config_field(
                         .iter()
                         .map(|(ip, port)| {
                             let url = format!("http://{}:{}/jsonrpc.js", ip, port);
-                            let creds = if username.is_empty() {
-                                None
-                            } else {
-                                Some((username.clone(), password.clone()))
-                            };
+                            // Anything on the network can answer a scan, so the login only goes
+                            // to the server it was entered for.
+                            let creds = (*ip == host && !username.is_empty())
+                                .then(|| (username.clone(), password.clone()));
                             tokio::spawn(async move {
                                 LmsClient::new(url, creds)
                                     .get_server_info()

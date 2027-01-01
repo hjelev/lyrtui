@@ -205,7 +205,7 @@ The config file is saved with owner-only permissions (`0600`) on Unix because it
 
 #### Auto-discovery
 
-When `auto_discover = true` (the default), lyrtui sends a SLIM-protocol UDP broadcast on port 3483 at startup. The first responding server's IP is used automatically, overriding the configured `host`. Set `broadcast_mask` to a subnet address (e.g. `192.168.1.255`) if your server is on a different interface.
+When `auto_discover = true` (the default), lyrtui sends a SLIM-protocol UDP broadcast on port 3483 at startup. The configured `host` is kept if that server answers; otherwise the first server that does is used instead. Turn this off to only ever connect to the configured `host`. Set `broadcast_mask` to a subnet address (e.g. `192.168.1.255`) if your server is on a different interface.
 
 #### Nerd Font icons
 

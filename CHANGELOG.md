@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - The server username and password were sent along with every cover-art request, including to third-party hosts serving station logos and podcast covers; they now only go to the Lyrion server itself. If you use a password, consider changing it
+- With auto-discover on, whichever server on the network answered first replaced the configured one and was sent its username and password. The configured server is now kept whenever it answers, and a network scan from the config menu no longer sends your login to every server it finds
 
 ### Changed
 - Server replies appear on screen almost immediately instead of about half a second later
@@ -41,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clicking a result in an app's search selected a different one. Clicking its search box, or another scope in the global search, now works too
 - Chinese, Japanese and Korean titles were shown as blank
 - The last line of the Help screen could not be scrolled to; Help also lists the `m` (mute) key now
+- Startup always waited two seconds for server discovery; it now continues as soon as your server answers
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 
