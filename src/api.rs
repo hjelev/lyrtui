@@ -28,6 +28,8 @@ fn check_status(resp: reqwest::Response) -> Result<reqwest::Response> {
 const LIMIT_PLAYERS: u64 = 100;
 const LIMIT_FULL: u64 = 10_000;
 const LIMIT_BROWSE: u64 = 200;
+/// Radio, app and favourites lists are fetched `LIMIT_BROWSE` at a time, up to this many items.
+const MAX_BROWSE_ITEMS: u64 = 2_000;
 /// Queue rows per request; `get_queue` keeps asking until it has them all.
 const QUEUE_PAGE: usize = 500;
 /// Recently played tracks to collect artists from: many, as whole albums share one artist.
@@ -816,14 +818,25 @@ impl LmsClient {
         cmd: &str,
         item_id: Option<&str>,
     ) -> Result<Vec<RadioItem>> {
-        let params = xmlbrowse_params(cmd, item_id, None);
-        let result = self.rpc(player_id, &params).await?;
-        let items = browse_loop(&result);
         let base = self.server_base_url();
-        Ok(items
-            .into_iter()
-            .map(|v| parse_browse_item(&v, &base, cmd))
-            .collect())
+        let mut params = xmlbrowse_params(cmd, item_id, None);
+        let mut items = Vec::new();
+        for start in (0..MAX_BROWSE_ITEMS).step_by(LIMIT_BROWSE as usize) {
+            params[2] = json!(start);
+            let result = match self.rpc(player_id, &params).await {
+                Ok(result) => result,
+                Err(e) if start == 0 => return Err(e),
+                Err(_) => break, // show what there is
+            };
+            let page = browse_loop(&result);
+            let count = as_u64_loose(&result["count"]).unwrap_or(0);
+            let done = page.is_empty() || start + LIMIT_BROWSE >= count;
+            items.extend(page.iter().map(|v| parse_browse_item(v, &base, cmd)));
+            if done {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     pub async fn play_url_with_title(&self, player_id: &str, url: &str, title: &str) -> Result<()> {
@@ -1566,6 +1579,22 @@ mod tests {
         .await;
         let artists = LmsClient::new(lms.url(), None).get_artists().await.unwrap();
         assert_eq!(artists.iter().map(|a| a.artist.as_str()).collect::<Vec<_>>(), ["Abba", "Queen"]);
+    }
+
+    // Regression: only the first 200 entries of a radio, app or favourites list were shown.
+    #[tokio::test]
+    async fn long_browse_lists_are_fetched_to_the_end() {
+        let lms = MockLms::start_with(|params| {
+            let (start, n) = (params[1][2].as_u64().unwrap(), params[1][3].as_u64().unwrap());
+            let page: Vec<Value> =
+                (start..(start + n).min(450)).map(|i| json!({"name": format!("s{i}")})).collect();
+            json!({"count": 450, "loop_loop": page})
+        })
+        .await;
+        let items = LmsClient::new(lms.url(), None).browse_radio("A", "app", None).await.unwrap();
+        assert_eq!(items.len(), 450);
+        assert!(items.iter().enumerate().all(|(i, item)| item.name == format!("s{i}")));
+        assert_eq!(lms.calls().len(), 3);
     }
 
     #[test]
