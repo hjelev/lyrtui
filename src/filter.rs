@@ -73,42 +73,50 @@ fn snapshot_view(app: &App, view: &MainView) -> Option<FilterBackup> {
     })
 }
 
-// --- per-type retain helpers (title + subtitle matching) ---
+// --- per-type predicates (title + subtitle matching) ---
 
-fn retain_artists(full: &[Artist], q: &str) -> Vec<Artist> {
-    full.iter().filter(|a| text_matches(q, &a.artist)).cloned().collect()
+fn artist_matches(a: &Artist, q: &str) -> bool {
+    text_matches(q, &a.artist)
 }
 
-fn retain_albums(full: &[Album], q: &str) -> Vec<Album> {
-    full.iter()
-        .filter(|a| {
-            text_matches(q, &a.album)
-                || a.artist.as_deref().is_some_and(|s| text_matches(q, s))
-        })
-        .cloned()
-        .collect()
+fn album_matches(a: &Album, q: &str) -> bool {
+    text_matches(q, &a.album) || a.artist.as_deref().is_some_and(|s| text_matches(q, s))
 }
 
-fn retain_tracks(full: &[Track], q: &str) -> Vec<Track> {
-    full.iter()
-        .filter(|t| {
-            text_matches(q, &t.title)
-                || t.artist.as_deref().is_some_and(|s| text_matches(q, s))
-        })
-        .cloned()
-        .collect()
+fn track_matches(t: &Track, q: &str) -> bool {
+    text_matches(q, &t.title) || t.artist.as_deref().is_some_and(|s| text_matches(q, s))
 }
 
-fn retain_playlists(full: &[Playlist], q: &str) -> Vec<Playlist> {
-    full.iter().filter(|p| text_matches(q, &p.name)).cloned().collect()
+fn playlist_matches(p: &Playlist, q: &str) -> bool {
+    text_matches(q, &p.name)
 }
 
-fn retain_folders(full: &[FolderItem], q: &str) -> Vec<FolderItem> {
-    full.iter().filter(|i| text_matches(q, &i.filename)).cloned().collect()
+fn folder_matches(i: &FolderItem, q: &str) -> bool {
+    text_matches(q, &i.filename)
 }
 
-fn retain_items(full: &[RadioItem], q: &str) -> Vec<RadioItem> {
-    full.iter().filter(|i| text_matches(q, &i.name)).cloned().collect()
+fn item_matches(i: &RadioItem, q: &str) -> bool {
+    text_matches(q, &i.name)
+}
+
+fn retain<T: Clone>(full: &[T], q: &str, matches: fn(&T, &str) -> bool) -> Vec<T> {
+    full.iter().filter(|x| matches(x, q)).cloned().collect()
+}
+
+/// Index in the full list of the item shown at `row` of the filtered one.
+fn full_index(filter: &LocalFilter, row: usize) -> Option<usize> {
+    fn nth<T>(full: &[T], q: &str, matches: fn(&T, &str) -> bool, row: usize) -> Option<usize> {
+        full.iter().enumerate().filter(|(_, x)| matches(x, q)).nth(row).map(|(i, _)| i)
+    }
+    let q = &filter.query.to_lowercase();
+    match &filter.backup {
+        FilterBackup::Artists(v) => nth(v, q, artist_matches, row),
+        FilterBackup::Albums(v) => nth(v, q, album_matches, row),
+        FilterBackup::Tracks(v) => nth(v, q, track_matches, row),
+        FilterBackup::Playlists(v) => nth(v, q, playlist_matches, row),
+        FilterBackup::Folder(v) => nth(v, q, folder_matches, row),
+        FilterBackup::Items(v) => nth(v, q, item_matches, row),
+    }
 }
 
 /// Open the filter on the current view (no-op if one is already active or the view isn't
@@ -139,40 +147,40 @@ pub fn recompute(app: &mut App) {
     let q = filter.query.to_lowercase();
     match (&filter.owner, &filter.backup) {
         (MainView::Library(LibraryView::Artists), FilterBackup::Artists(full)) => {
-            app.artists = retain_artists(full, &q);
+            app.artists = retain(full, &q, artist_matches);
         }
         (MainView::Library(LibraryView::AlbumArtists), FilterBackup::Artists(full)) => {
-            app.album_artists = retain_artists(full, &q);
+            app.album_artists = retain(full, &q, artist_matches);
         }
         (MainView::Library(LibraryView::RecentlyPlayedArtists), FilterBackup::Artists(full)) => {
-            app.recent_artists = retain_artists(full, &q);
+            app.recent_artists = retain(full, &q, artist_matches);
         }
         (MainView::Library(LibraryView::Albums { .. }), FilterBackup::Albums(full)) => {
-            app.albums = retain_albums(full, &q);
+            app.albums = retain(full, &q, album_matches);
         }
         (MainView::Library(LibraryView::NewMusic), FilterBackup::Albums(full)) => {
-            app.new_music = retain_albums(full, &q);
+            app.new_music = retain(full, &q, album_matches);
         }
         (MainView::Library(LibraryView::Tracks { .. }), FilterBackup::Tracks(full)) => {
-            app.tracks = retain_tracks(full, &q);
+            app.tracks = retain(full, &q, track_matches);
         }
         (MainView::Queue, FilterBackup::Tracks(full)) => {
-            app.queue = retain_tracks(full, &q);
+            app.queue = retain(full, &q, track_matches);
         }
         (MainView::Library(LibraryView::Folder { .. }), FilterBackup::Folder(full)) => {
-            app.folder_items = retain_folders(full, &q);
+            app.folder_items = retain(full, &q, folder_matches);
         }
         (MainView::Library(LibraryView::Playlists), FilterBackup::Playlists(full)) => {
-            app.playlists = retain_playlists(full, &q);
+            app.playlists = retain(full, &q, playlist_matches);
         }
         (MainView::Radio, FilterBackup::Items(full)) => {
-            app.radio_items = retain_items(full, &q);
+            app.radio_items = retain(full, &q, item_matches);
         }
         (MainView::Apps, FilterBackup::Items(full)) => {
-            app.app_items = retain_items(full, &q);
+            app.app_items = retain(full, &q, item_matches);
         }
         (MainView::Favourites, FilterBackup::Items(full)) => {
-            app.fav_items = retain_items(full, &q);
+            app.fav_items = retain(full, &q, item_matches);
         }
         _ => {}
     }
@@ -184,11 +192,18 @@ pub fn recompute(app: &mut App) {
 }
 
 /// Restore the full list (matched on the filter's `owner`, not the current view) and drop the
-/// filter. No-op when no filter is active.
+/// filter, keeping the cursor on the same item. No-op when no filter is active.
 pub fn clear(app: &mut App) {
     let Some(filter) = app.local_filter.take() else {
         return;
     };
+    // Big Art Mode puts the cursor in the queue, whatever view is behind it.
+    let shown = if app.full_art_mode { &MainView::Queue } else { &app.main_view };
+    if filter.owner == *shown
+        && let Some(i) = full_index(&filter, app.main_selected)
+    {
+        app.main_selected = i;
+    }
     match (filter.owner, filter.backup) {
         (MainView::Library(LibraryView::Artists), FilterBackup::Artists(v)) => app.artists = v,
         (MainView::Library(LibraryView::AlbumArtists), FilterBackup::Artists(v)) => {
@@ -276,6 +291,17 @@ mod tests {
         clear(&mut app);
         assert_eq!(app.queue.len(), 3);
         assert!(app.local_filter.is_none());
+    }
+
+    #[test]
+    fn clearing_keeps_the_cursor_on_the_same_item() {
+        let mut app = queue_app();
+        open(&mut app);
+        app.local_filter.as_mut().unwrap().query = "miles".into();
+        recompute(&mut app);
+        app.main_selected = 1; // "Blue in Green"
+        clear(&mut app);
+        assert_eq!(app.main_selected, 2);
     }
 
     #[test]

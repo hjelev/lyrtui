@@ -1947,6 +1947,8 @@ fn push_nav(
 }
 
 async fn activate_sidebar_item(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
+    // Re-entering the same section doesn't change `main_view`, so drop its filter here.
+    filter::clear(app);
     app.main_selected = 0;
     app.players_focus_global = false;
     match app.sidebar_items.get(app.sidebar_selected).cloned() {
@@ -2549,6 +2551,7 @@ fn select_folder_item(
     if let Some(item) = app.folder_items.get(app.main_selected).cloned() {
         match item.item_type {
             FolderItemType::Folder => {
+                filter::clear(app); // so the whole list is what Back returns to
                 let nav = FolderNav {
                     folder_id,
                     title: app.folder_title.clone(),
@@ -2776,6 +2779,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 {
                     let item_id = item.item_id;
                     let pid = app.active_pid().unwrap_or_default();
+                    filter::clear(app); // so the whole list is what Back returns to
                     push_nav(
                         &mut app.radio_nav_stack,
                         app.radio_title.clone(),
@@ -2811,6 +2815,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 {
                     let item_id = item.item_id;
                     let pid = app.active_pid().unwrap_or_default();
+                    filter::clear(app); // so the whole list is what Back returns to
                     push_nav(
                         &mut app.app_nav_stack,
                         app.app_title.clone(),
@@ -2868,6 +2873,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     && let Some(item_id) = item.item_id.clone()
                 {
                     let pid = app.active_pid().unwrap_or_default();
+                    filter::clear(app); // so the whole list is what Back returns to
                     push_nav(
                         &mut app.fav_nav_stack,
                         app.fav_title.clone(),
@@ -3658,6 +3664,78 @@ mod tests {
             x.lms.calls(),
             [json!(["A", ["playlistcontrol", "cmd:load", "album_id:5", "play_index:4"]])]
         );
+    }
+
+    fn folder(name: &str) -> crate::api::RadioItem {
+        crate::api::RadioItem {
+            name: name.into(),
+            item_type: "link".into(),
+            url: None,
+            cmd: Some("plugin".into()),
+            item_id: Some(name.into()),
+            artwork_url: None,
+            has_items: true,
+            is_audio: false,
+        }
+    }
+
+    fn names(items: &[crate::api::RadioItem]) -> Vec<&str> {
+        items.iter().map(|i| i.name.as_str()).collect()
+    }
+
+    fn filter_by(app: &mut App, query: &str) {
+        filter::open(app);
+        app.local_filter.as_mut().unwrap().query = query.into();
+        filter::recompute(app);
+    }
+
+    // Regression: the filtered subset was saved as the parent list, and the filter stayed active one
+    // level down, so Back showed the parent under the child's title and then lost items.
+    #[tokio::test]
+    async fn back_from_a_filtered_list_restores_all_of_it() {
+        let all = ["Deezer", "Qobuz", "Spotty"];
+        let list = || all.map(folder).to_vec();
+        for view in [MainView::Radio, MainView::Apps, MainView::Favourites] {
+            let mut x = ctx(&["A"], "A").await;
+            x.app.focus_sidebar = false;
+            x.app.main_view = view.clone();
+            (x.app.radio_items, x.app.app_items, x.app.fav_items) = (list(), list(), list());
+            filter_by(&mut x.app, "spot");
+            handle_main_select(&mut x.app, &x.client, &x.tx).await;
+            assert!(x.app.local_filter.is_none());
+
+            navigate_back(&mut x.app);
+            let items = match view {
+                MainView::Radio => &x.app.radio_items,
+                MainView::Apps => &x.app.app_items,
+                _ => &x.app.fav_items,
+            };
+            assert_eq!(names(items), all);
+            assert_eq!(x.app.main_selected, 2, "cursor is back on the opened item");
+        }
+    }
+
+    #[tokio::test]
+    async fn back_from_a_filtered_music_folder_restores_all_of_it() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Library(LibraryView::Folder { folder_id: None });
+        x.app.folder_items = ["Jazz", "Pop", "Rock"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| crate::api::FolderItem {
+                id: i as u32,
+                filename: n.to_string(),
+                item_type: FolderItemType::Folder,
+                duration: None,
+                url: None,
+            })
+            .collect();
+        filter_by(&mut x.app, "rock");
+        handle_main_select(&mut x.app, &x.client, &x.tx).await;
+        navigate_back(&mut x.app);
+        assert_eq!(x.app.folder_items.len(), 3);
+        assert_eq!(x.app.main_selected, 2);
     }
 
     // Regression: clicking a discovered server mid-edit swapped the field's text but kept the old
