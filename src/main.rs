@@ -481,17 +481,12 @@ where
         }
 
         let had_overlay = utils::has_overlay(&app);
+        let prev_protocol = cfg.image_protocol.clone();
 
         match next_input(TICK_RATE, &|| !rx.is_empty())? {
             InputEvent::Key(key) => {
                 if app.config_modal.is_some() {
-                    let prev_protocol = cfg.image_protocol.clone();
                     handlers::handle_config_key(&mut app, key, &mut cfg, &client, &tx);
-                    if cfg.image_protocol != prev_protocol {
-                        artwork::apply_image_protocol(&mut picker, &cfg.image_protocol, auto_protocol);
-                        artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
-                        thumbnails = artwork::rebuild_all_thumbnails(&thumbnail_images, &mut picker);
-                    }
                 } else if app.sync_modal.is_some() {
                     handlers::handle_sync_modal_key(&mut app, key, &client).await;
                 } else if app.confirm_quit {
@@ -559,23 +554,10 @@ where
                             let _ = tx2.send(AppMsg::CurrentServerVersionLoaded(v)).await;
                         });
                     } else {
-                        let prev_gvc = app.global_volume_control;
-                        let prev_art = app.full_art_mode;
                         if handlers::handle_action(&mut app, action, &client, &tx, &vol_sync_tx)
                             .await
                         {
                             break;
-                        }
-                        if app.global_volume_control != prev_gvc {
-                            cfg.global_volume_control = app.global_volume_control;
-                            let _ = cfg.save();
-                        }
-                        if app.full_art_mode != prev_art {
-                            cfg.full_art_mode = app.full_art_mode;
-                            let _ = cfg.save();
-                            // Render area size changes between modes; recreate protocol so the
-                            // image is retransmitted at the correct dimensions.
-                            artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
                         }
                     }
                 }
@@ -609,6 +591,24 @@ where
             }
             InputEvent::Tick => {}
             InputEvent::Disconnected => break,
+        }
+
+        // Apply and remember settings here, whichever key or click changed them.
+        if cfg.image_protocol != prev_protocol {
+            artwork::apply_image_protocol(&mut picker, &cfg.image_protocol, auto_protocol);
+            artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
+            thumbnails = artwork::rebuild_all_thumbnails(&thumbnail_images, &mut picker);
+        }
+        if app.global_volume_control != cfg.global_volume_control {
+            cfg.global_volume_control = app.global_volume_control;
+            let _ = cfg.save();
+        }
+        if app.full_art_mode != cfg.full_art_mode {
+            cfg.full_art_mode = app.full_art_mode;
+            let _ = cfg.save();
+            // Render area size changes between modes; recreate protocol so the image is
+            // retransmitted at the correct dimensions.
+            artwork::refresh_album_art(&last_cover, &mut picker, &mut album_art, &mut album_art_full);
         }
 
         // When an overlay closes its Clear widget may overwrite image cells, causing terminals

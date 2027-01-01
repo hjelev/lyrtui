@@ -393,7 +393,6 @@ async fn handle_full_art_mouse(
     client: &Arc<LmsClient>,
     tx: &mpsc::Sender<AppMsg>,
     vol_sync_tx: &mpsc::Sender<(String, u8)>,
-    cfg: &mut config::Config,
     terminal_area: Rect,
     main_state: &ListState,
 ) {
@@ -403,8 +402,6 @@ async fn handle_full_art_mouse(
             let image_rect = ui::compute_full_art_image_rect(terminal_area, app);
             if point_in(col, row, image_rect) {
                 exit_full_art(app);
-                cfg.full_art_mode = false;
-                let _ = cfg.save();
                 return;
             }
             let exit_rect = ui::compute_full_art_footer_exit_rect(terminal_area);
@@ -462,8 +459,6 @@ async fn handle_full_art_mouse(
             let player_rect = ui::compute_full_art_footer_player_rect(terminal_area, app);
             if point_in(col, row, player_rect) {
                 exit_full_art(app);
-                cfg.full_art_mode = false;
-                let _ = cfg.save();
                 jump_to(app, MainView::Players);
             }
         }
@@ -546,7 +541,6 @@ pub async fn handle_mouse_event(
             client,
             tx,
             vol_sync_tx,
-            cfg,
             terminal_area,
             main_state,
         )
@@ -581,8 +575,6 @@ pub async fn handle_mouse_event(
                 let art_rect = ui::compute_statusbar_art_rect(terminal_area, app);
                 if point_in(col, row, art_rect) && app.now_playing.is_some() {
                     enter_full_art(app);
-                    cfg.full_art_mode = true;
-                    let _ = cfg.save();
                 }
             }
 
