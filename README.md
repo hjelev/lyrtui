@@ -128,7 +128,8 @@ The playback flags (`-p`, `--next`, `--prev`) target the `default_player` from c
 
 - **Left click** on a sidebar item — navigate to that section
 - **Left click** on the `⇄` sync button next to a player (Players view) — opens the sync modal to manage that player's sync group
-- **Left click** on a playable item (track, radio stream, queue entry) — opens an action menu:
+- **Left click** on a queue entry — play it
+- **Left click** on a playable item (track, playlist search result, radio stream) — opens an action menu:
   - **Play now** — immediately start playing
   - **Play next** — insert after the current track
   - **Add to end of queue** — append to the queue
@@ -137,7 +138,7 @@ The playback flags (`-p`, `--next`, `--prev`) target the `default_player` from c
 - **Double-click** on a playable item — play immediately (skips the menu)
 - **Left click** on a navigable item (artist, album, radio folder) — navigate into it (unchanged)
 - **Left click** on the volume `−` / `+` buttons in the now-playing bar — adjust volume
-- **Left click** on a player's volume bar (Players view) — mute / unmute that player
+- **Left click** on a player's volume bar (Players view) — set that player's volume; on its volume icon — mute / unmute it. The *Global vol* icon mutes every player, or unmutes them all if none can be heard
 - **Left click** on the shuffle or repeat buttons — toggle/cycle playback mode
 - **Left click** on the progress bar (now-playing bar or full-art view) — seek the current track to that position
 - **Left click** on the `Navigation` title (sidebar header) — opens a "Close lyrtui?" confirmation dialog (mouse-only; pressing `q` still quits directly)
@@ -172,13 +173,14 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 | `/` | Filter the current list — type to narrow live, `Esc` / `Backspace` to clear |
 | `m` | Mute / unmute the active player |
 | `t` | Toggle player power (in Players view) |
-| `1`–`9` | Jump directly to sidebar section by number |
+| `1`–`8` | Jump directly to sidebar section by number |
 | `Space` | Toggle sync checkbox (in sync modal) |
 | `Tab` | Switch focus between player list and buttons (in sync modal) |
 | `c` | Open server configuration |
 | `` ` `` | Toggle Big Art Mode (`Esc` also leaves it, `1`–`8` leaves it and opens that section) |
-| `Esc` `Esc` | Double-press from any sub-section to jump back to the root navigation |
-| `q` / `Ctrl-c` | Quit |
+| `Esc` `Esc` | Double-press to open the "Close lyrtui?" dialog |
+| `q` | Quit |
+| `Ctrl-c` | Quit from anywhere, including text fields and dialogs |
 
 ### Configuration
 

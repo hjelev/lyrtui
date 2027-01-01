@@ -89,7 +89,7 @@ NAVIGATION:
   Tab              Switch between panels
   Enter            Select / confirm
   Esc              Go back / close overlay
-  1-9              Jump to menu item
+  1-8              Jump to menu item
   q                Quit
 
 PLAYBACK:
@@ -98,7 +98,6 @@ PLAYBACK:
   p                Previous track
   m                Mute / unmute active player
   +/-              Volume up / down
-  < / >            Seek backward / forward
 
 CONFIG:
   c                Open config modal
