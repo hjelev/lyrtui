@@ -705,7 +705,7 @@ async fn handle_msg(
         AppMsg::QueueLoaded(pid, mut q) => {
             if app.active_player.as_deref() == Some(pid.as_str()) {
                 utils::number_positions(&mut q);
-                handlers::replace_queue(app, q);
+                handlers::replace_queue(app, q, tx);
             }
         }
         // These three also arrive on a reconnect, possibly while their list is being filtered.

@@ -52,8 +52,18 @@ fn is_double_click(last: &Option<(Instant, u16)>, row: u16) -> bool {
     last.is_some_and(|(t, r)| r == row && t.elapsed().as_millis() < 500)
 }
 
-/// Spawn `op`, and on `Ok` send `ok_msg` as a transient status message. Collapses the
-/// repeated "clone client+tx, spawn task, if ok send StatusMsg" pattern used throughout the
+/// Show a status message for a few seconds.
+fn notify(app: &mut App, tx: &mpsc::Sender<AppMsg>, msg: &str) {
+    background::set_timed_status(app, msg.to_string(), tx);
+}
+
+/// The status message for a request the server refused or didn't answer.
+fn failure_msg(err: &anyhow::Error) -> String {
+    format!("That didn't work: {}", err.root_cause())
+}
+
+/// Spawn `op`, and send `ok_msg` or the error as a transient status message. Collapses the
+/// repeated "clone client+tx, spawn task, send StatusMsg" pattern used throughout the
 /// read-only action handlers.
 fn spawn_status<F, Fut>(client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, ok_msg: String, op: F)
 where
@@ -63,9 +73,11 @@ where
     let c = client.clone();
     let t = tx.clone();
     tokio::spawn(async move {
-        if op(c).await.is_ok() {
-            let _ = t.send(AppMsg::StatusMsg(ok_msg)).await;
-        }
+        let msg = match op(c).await {
+            Ok(()) => ok_msg,
+            Err(e) => failure_msg(&e),
+        };
+        let _ = t.send(AppMsg::StatusMsg(msg)).await;
     });
 }
 
@@ -1041,7 +1053,7 @@ fn next_enabled_delete_option(sel: u8, dir: i8, enabled: &[bool; 5]) -> u8 {
 
 /// Show a freshly loaded queue. It is reloaded while the remove dialog may be open, so the dialog
 /// follows its track to the new row, or closes if that track is no longer in the queue.
-pub fn replace_queue(app: &mut App, queue: Vec<Track>) {
+pub fn replace_queue(app: &mut App, queue: Vec<Track>, tx: &mpsc::Sender<AppMsg>) {
     let target = app
         .confirm_delete_queue_item
         .and_then(|idx| app.queue.get(idx).map(|t| (t.clone(), utils::server_pos(&app.queue, idx))));
@@ -1065,7 +1077,7 @@ pub fn replace_queue(app: &mut App, queue: Vec<Track>) {
             .min_by_key(|&i| utils::server_pos(&app.queue, i).abs_diff(pos))
     });
     if row.is_none() {
-        app.status_message = Some("The queue changed: that song is no longer in it".to_string());
+        notify(app, tx, "The queue changed: that song is no longer in it");
     }
     app.confirm_delete_queue_item = row;
 }
@@ -1192,7 +1204,7 @@ async fn execute_context_menu_action(
 
 async fn handle_insert_next(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
 
@@ -1313,7 +1325,7 @@ async fn handle_add_to_favorites(
     tx: &mpsc::Sender<AppMsg>,
 ) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
 
@@ -1354,10 +1366,10 @@ async fn handle_add_to_favorites(
             {
                 spawn_add_to_favorites(client, tx, pid, item.url.unwrap_or_default(), item.name);
             }
-            _ => app.status_message = Some("Cannot add this item to favourites".to_string()),
+            _ => notify(app, tx, "Cannot add this item to favourites"),
         },
         _ => {
-            app.status_message = Some("Cannot add this item to favourites".to_string());
+            notify(app, tx, "Cannot add this item to favourites");
         }
     }
 }
@@ -2964,14 +2976,12 @@ fn spawn_add_url_folder(
                 }
             }
         }
-        if added > 0 {
-            let _ = tx
-                .send(AppMsg::StatusMsg(format!(
-                    "Added {} items from \"{}\" to queue",
-                    added, title
-                )))
-                .await;
-        }
+        let msg = if added > 0 || items.is_empty() {
+            format!("Added {} items from \"{}\" to queue", added, title)
+        } else {
+            format!("Couldn't add \"{}\" to the queue", title)
+        };
+        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
     });
 }
 
@@ -2994,6 +3004,8 @@ fn spawn_replace_with_url_folder(
             }
         }
         if !started {
+            let msg = format!("Couldn't play \"{}\"", title);
+            let _ = tx.send(AppMsg::StatusMsg(msg)).await;
             return;
         }
         for (name, src) in rest {
@@ -3011,7 +3023,7 @@ async fn handle_add_parent_to_queue(
     tx: &mpsc::Sender<AppMsg>,
 ) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
     let queue_was_empty = app.queue.is_empty();
@@ -3040,52 +3052,6 @@ async fn handle_add_parent_to_queue(
             spawn_add_url_folder(pid, items, title, queue_was_empty, client.clone(), tx.clone())
         }
     }
-}
-
-fn spawn_add_url_to_queue(
-    pid: String,
-    src: PlaySource,
-    name: String,
-    queue_was_empty: bool,
-    client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
-) {
-    tokio::spawn(async move {
-        if client
-            .playlist_source(&pid, "add", &src, &name)
-            .await
-            .is_ok()
-        {
-            if queue_was_empty {
-                let _ = client.play(&pid).await;
-            }
-            let _ = tx
-                .send(AppMsg::StatusMsg(format!("Added \"{}\" to queue", name)))
-                .await;
-        }
-    });
-}
-
-fn spawn_replace_with_url(
-    pid: String,
-    src: PlaySource,
-    name: String,
-    client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
-) {
-    tokio::spawn(async move {
-        if client.clear_queue(&pid).await.is_ok()
-            && client
-                .playlist_source(&pid, "add", &src, &name)
-                .await
-                .is_ok()
-        {
-            let _ = client.play(&pid).await;
-            let _ = tx
-                .send(AppMsg::StatusMsg(format!("Playing \"{}\"", name)))
-                .await;
-        }
-    });
 }
 
 /// The currently-selected item resolved to a queueable target, independent of whether
@@ -3244,12 +3210,12 @@ fn spawn_add_to_queue<F, Fut>(
 
 async fn handle_add_to_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
     let queue_was_empty = app.queue.is_empty();
     let Some(target) = current_queue_target(app) else {
-        app.status_message = Some("This item can't be added to the queue".to_string());
+        notify(app, tx, "This item can't be added to the queue");
         return;
     };
 
@@ -3295,18 +3261,25 @@ async fn handle_add_to_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::
             move |c, p| async move { c.add_folder_to_queue(&p, id).await },
         ),
         QueueTarget::Url { src, name } => {
-            spawn_add_url_to_queue(pid, src, name, queue_was_empty, client.clone(), tx.clone())
+            spawn_add_to_queue(
+            client,
+            tx,
+            pid,
+            queue_was_empty,
+            format!("Added \"{}\" to queue", name),
+            move |c, p| async move { c.playlist_source(&p, "add", &src, &name).await },
+        )
         }
     }
 }
 
 async fn handle_replace_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
     let Some(target) = current_queue_target(app) else {
-        app.status_message = Some("This item can't be added to the queue".to_string());
+        notify(app, tx, "This item can't be added to the queue");
         return;
     };
 
@@ -3342,7 +3315,14 @@ async fn handle_replace_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc:
             move |c| async move { c.play_folder(&pid, id).await },
         ),
         QueueTarget::Url { src, name } => {
-            spawn_replace_with_url(pid, src, name, client.clone(), tx.clone())
+            spawn_status(
+            client,
+            tx,
+            format!("Playing \"{}\"", name),
+            // One call that replaces the queue and starts playing, so a stream that can't be added
+            // doesn't leave the queue empty.
+            move |c| async move { c.playlist_source(&pid, "play", &src, &name).await },
+        )
         }
     }
 }
@@ -3353,7 +3333,7 @@ async fn handle_replace_queue_with_parent(
     tx: &mpsc::Sender<AppMsg>,
 ) {
     let Some(pid) = app.active_pid() else {
-        app.status_message = Some("No active player".to_string());
+        notify(app, tx, "No active player");
         return;
     };
 
@@ -4141,6 +4121,19 @@ mod tests {
         assert!(calls[0].to_string().contains("http://fm"), "{calls:?}");
     }
 
+    // Regression: nothing was shown when the server couldn't be reached, as if the key did nothing.
+    #[tokio::test]
+    async fn a_failed_action_says_so() {
+        let mut x = ctx(&["A"], "A").await;
+        let dead = Arc::new(LmsClient::new("http://127.0.0.1:9/jsonrpc.js".into(), None));
+        x.app.main_view = MainView::Radio;
+        x.app.radio_items =
+            vec![browse_item(json!({"name": "FM", "type": "audio", "url": "http://fm", "isaudio": 1}))];
+        handle_replace_queue(&mut x.app, &dead, &x.tx).await;
+        let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap();
+        assert!(matches!(&msg, Some(AppMsg::StatusMsg(m)) if m.starts_with("That didn't work")));
+    }
+
     fn queue_of(ids: &[i64]) -> Vec<Track> {
         let mut q: Vec<Track> = ids
             .iter()
@@ -4157,14 +4150,14 @@ mod tests {
         let mut x = ctx(&["A"], "A").await;
         x.app.queue = queue_of(&[1, 2, 3, 2]);
         x.app.confirm_delete_queue_item = Some(3);
-        replace_queue(&mut x.app, queue_of(&[2, 3, 2]));
+        replace_queue(&mut x.app, queue_of(&[2, 3, 2]), &x.tx);
         assert_eq!(x.app.confirm_delete_queue_item, Some(2));
         let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
         handle_confirm_delete_queue_item_key(&mut x.app, yes, &x.client, &x.tx).await;
         assert_eq!(x.lms.wait_for_calls(1).await, [json!(["A", ["playlist", "delete", 2]])]);
 
         x.app.confirm_delete_queue_item = Some(0);
-        replace_queue(&mut x.app, queue_of(&[3]));
+        replace_queue(&mut x.app, queue_of(&[3]), &x.tx);
         assert_eq!(x.app.confirm_delete_queue_item, None);
     }
 
