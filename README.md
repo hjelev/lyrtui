@@ -45,6 +45,9 @@ brew install hjelev/tap/lyrtui
 # Cargo
 cargo install lyrtui
 
+# Nix (flake): run without installing
+nix run github:hjelev/lyrtui
+
 # Installer script (Linux, macOS)
 curl -LsSf https://github.com/hjelev/lyrtui/releases/latest/download/lyrtui-installer.sh | sh
 ```

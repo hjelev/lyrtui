@@ -9,6 +9,17 @@ cargo build --release
 # binary at: target/release/lyrtui
 ```
 
+### Nix
+
+The repository is also a flake (Linux, and macOS on Apple Silicon):
+
+```sh
+nix build      # build and run the tests; binary at: result/bin/lyrtui
+nix develop    # shell with the Rust toolchain and OpenSSL
+```
+
+The package version comes from `Cargo.toml`, so a release needs no change to `flake.nix`. `nix flake update` moves to a newer nixpkgs.
+
 ## Common commands
 
 ```sh
