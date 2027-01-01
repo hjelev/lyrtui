@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After switching to another server, the old server's library was still shown
 - Queues longer than 500 tracks were cut off, and "Remove songs after this" left the tracks past the cut in the queue
 - *Recently Played Artists* listed artists alphabetically by track title; it now shows the ones you played last
+- Playing a track from an album started a different one when shuffle was on, and briefly played the first track when it was off
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

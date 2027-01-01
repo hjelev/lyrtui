@@ -2729,10 +2729,8 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 match album_id {
                     Some(aid) => {
                         let pos = utils::server_pos(&app.tracks, idx);
-                        tokio::spawn(async move {
-                            let _ = c.play_album(&pid, &aid).await;
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            let _ = c.play_track_index(&pid, pos).await;
+                        spawn_fire(client, move |c| async move {
+                            c.play_album_from(&pid, &aid, pos).await
                         });
                     }
                     None => {
@@ -3637,6 +3635,28 @@ mod tests {
         assert_eq!(
             x.lms.wait_for_calls(2).await,
             [json!(["B", ["sync", "-"]]), json!(["A", ["sync", "-"]])]
+        );
+    }
+
+    // Regression: the album was loaded and then `playlist index` sent, which counts in the shuffled
+    // queue, so with shuffle on another track played. The server must get both in one command.
+    #[tokio::test]
+    async fn playing_an_album_track_starts_on_that_track() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some("5".into()) });
+        x.app.tracks = (0..12)
+            .map(|i| serde_json::from_value(json!({"id": i, "title": format!("t{i}")})).unwrap())
+            .collect();
+        utils::number_positions(&mut x.app.tracks);
+        x.app.tracks.drain(..3); // as if filtered: row 1 is the album's fifth track
+        x.app.main_selected = 1;
+        handle_main_select(&mut x.app, &x.client, &x.tx).await;
+
+        x.lms.wait_for_calls(1).await;
+        tokio::time::sleep(Duration::from_millis(400)).await; // no follow-up command either
+        assert_eq!(
+            x.lms.calls(),
+            [json!(["A", ["playlistcontrol", "cmd:load", "album_id:5", "play_index:4"]])]
         );
     }
 

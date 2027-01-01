@@ -736,6 +736,22 @@ impl LmsClient {
             .await
     }
 
+    /// Load an album and start at `index`, its position in album order. The server maps that
+    /// through its shuffle order; a separate `playlist index` would address the shuffled queue.
+    pub async fn play_album_from(&self, player_id: &str, album_id: &str, index: usize) -> Result<()> {
+        self.rpc(
+            player_id,
+            &[
+                json!("playlistcontrol"),
+                json!("cmd:load"),
+                json!(format!("album_id:{album_id}")),
+                json!(format!("play_index:{index}")),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn play_artist(&self, player_id: &str, artist_id: &str) -> Result<()> {
         self.playlistcontrol(player_id, "load", "artist_id", artist_id)
             .await
