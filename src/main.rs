@@ -660,7 +660,16 @@ async fn handle_msg(
     tx: &mpsc::Sender<AppMsg>,
 ) {
     use app::ConnectionState;
+    // List replies can take a while. One the user has moved on from must not touch the screen, and
+    // none of them may move the cursor, which was reset when the request went out.
+    let msg = match msg {
+        AppMsg::List { kind, id, .. } if !app.finish_load(kind, id) => return,
+        AppMsg::List { reply: Some(list), .. } => *list,
+        AppMsg::List { reply: None, .. } => AppMsg::Error("Couldn't load the list".to_string()),
+        other => other,
+    };
     match msg {
+        AppMsg::List { .. } => {} // unwrapped above
         AppMsg::Connected => {
             let was_connected = app.connection == ConnectionState::Connected;
             app.connection = ConnectionState::Connected;
@@ -669,8 +678,7 @@ async fn handle_msg(
             }
             if !was_connected {
                 background::load_library(client.clone(), tx.clone());
-                background::load_app_services(client.clone(), tx.clone());
-                background::load_radio_services(client.clone(), tx.clone());
+                background::refresh_services(client.clone(), tx.clone());
             }
         }
         AppMsg::Disconnected => app.connection = ConnectionState::Disconnected,
@@ -715,17 +723,14 @@ async fn handle_msg(
         // These three also arrive on a reconnect, possibly while their list is being filtered.
         AppMsg::ArtistsLoaded(a) => {
             app.artists = a;
-            app.is_loading = false;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::Artists));
         }
         AppMsg::AlbumArtistsLoaded(a) => {
             app.album_artists = a;
-            app.is_loading = false;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::AlbumArtists));
         }
         AppMsg::PlaylistsLoaded(p) => {
             app.playlists = p;
-            app.is_loading = false;
             filter::reapply_if_active(app, &MainView::Library(LibraryView::Playlists));
         }
         AppMsg::RandomMixStateLoaded(avail, active) => {
@@ -743,23 +748,19 @@ async fn handle_msg(
         }
         AppMsg::AlbumsLoaded(a) => {
             app.albums = a;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Albums { .. })));
         }
         AppMsg::TracksLoaded(mut t) => {
             utils::number_positions(&mut t);
             app.tracks = t;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Tracks { .. })));
         }
         AppMsg::RecentArtistsLoaded(a) => {
             app.recent_artists = a;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::RecentlyPlayedArtists)));
         }
         AppMsg::NewMusicLoaded(a) => {
             app.new_music = a;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::NewMusic)));
         }
         // Also sent on every reconnect, so it may only touch the list on screen at the top level.
@@ -767,16 +768,11 @@ async fn handle_msg(
             app.radio_services = items.clone();
             if app.at_browse_root(&MainView::Radio) {
                 app.radio_items = items;
-                app.is_loading = false;
                 filter::reapply_if_active(app, &MainView::Radio);
             }
         }
         AppMsg::RadioItemsLoaded(items) => {
             app.radio_items = items;
-            if matches!(app.main_view, MainView::Radio) {
-                app.main_selected = 0;
-            }
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Radio));
         }
         // Also sent on every reconnect, so it may only touch the list on screen at the top level.
@@ -784,28 +780,19 @@ async fn handle_msg(
             app.app_services = items.clone();
             if app.at_browse_root(&MainView::Apps) {
                 app.app_items = items;
-                app.is_loading = false;
                 filter::reapply_if_active(app, &MainView::Apps);
             }
         }
         AppMsg::AppItemsLoaded(items) => {
             app.app_items = items;
-            if matches!(app.main_view, MainView::Apps) {
-                app.main_selected = 0;
-            }
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Apps));
         }
         AppMsg::FavItemsLoaded(items) => {
             app.fav_items = items;
-            app.main_selected = 0;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Favourites));
         }
         AppMsg::FolderItemsLoaded(items) => {
             app.folder_items = items;
-            app.main_selected = 0;
-            app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::Folder { .. })));
         }
         AppMsg::PlayerVolumesLoaded(volumes) => {
@@ -828,8 +815,8 @@ async fn handle_msg(
                 app.status_message = None;
             }
         }
-        AppMsg::SearchResultsLoaded(results) => { app.search_results = results; app.main_selected = 0; app.is_loading = false; }
-        AppMsg::AppSearchResultsLoaded(items) => { app.app_search_results = items; app.main_selected = 0; app.is_loading = false; }
+        AppMsg::SearchResultsLoaded(results) => { app.search_results = results; }
+        AppMsg::AppSearchResultsLoaded(items) => { app.app_search_results = items; }
         AppMsg::Error(e) => background::set_timed_status(app, e, tx),
         AppMsg::DiscoveredServers(servers) => {
             if let Some(modal) = app.config_modal.as_mut() {

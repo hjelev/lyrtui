@@ -8,11 +8,12 @@ use ratatui::widgets::ListState;
 
 use crate::api::{FolderItemType, LmsClient, PlaySource, Track};
 use crate::app::{
-    App, AppMsg, AppSearchNav, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
+    App, AppMsg, AppSearchNav, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView, ListKind,
     MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, SyncModal,
 };
 use crate::discovery;
 use crate::events::Action;
+use crate::background::ListTx;
 use crate::{background, config, filter, ui, utils};
 
 fn point_in(col: u16, row: u16, area: Rect) -> bool {
@@ -177,7 +178,7 @@ fn cycle_search_scope(
             app.radio_services.clone(),
             player_id,
             client.clone(),
-            tx.clone(),
+            ListTx::new(app, ListKind::Search, tx),
         );
     }
 }
@@ -1545,6 +1546,7 @@ fn navigate_back(app: &mut App) {
     match &app.main_view {
         MainView::Library(LibraryView::Folder { .. }) => {
             if let Some(prev) = app.folder_nav_stack.pop() {
+                app.cancel_load(ListKind::Folder);
                 app.folder_items = prev.items;
                 app.main_selected = prev.selected;
                 app.folder_title = prev.title;
@@ -1557,6 +1559,7 @@ fn navigate_back(app: &mut App) {
         }
         MainView::Radio => {
             if let Some(prev) = app.radio_nav_stack.pop() {
+                app.cancel_load(ListKind::Radio);
                 app.radio_items = prev.items;
                 app.main_selected = prev.selected;
                 app.radio_title = prev.title;
@@ -1566,6 +1569,7 @@ fn navigate_back(app: &mut App) {
         }
         MainView::Apps => {
             if let Some(prev) = app.app_nav_stack.pop() {
+                app.cancel_load(ListKind::Apps);
                 app.app_items = prev.items;
                 app.main_selected = prev.selected;
                 app.app_title = prev.title;
@@ -1580,6 +1584,7 @@ fn navigate_back(app: &mut App) {
         }
         MainView::Favourites => {
             if let Some(prev) = app.fav_nav_stack.pop() {
+                app.cancel_load(ListKind::Favourites);
                 app.fav_items = prev.items;
                 app.main_selected = prev.selected;
                 app.fav_title = prev.title;
@@ -1903,7 +1908,6 @@ fn enter_browse_view(app: &mut App, view: MainView) {
     }
     app.main_view = view;
     app.focus_sidebar = false;
-    app.is_loading = true;
 }
 
 /// Push the current browse view onto a nav stack so we can return to it after descending into
@@ -1936,11 +1940,11 @@ async fn activate_sidebar_item(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc
         }
         Some(SidebarItem::Radio) => {
             enter_browse_view(app, MainView::Radio);
-            background::load_radio_services(client.clone(), tx.clone());
+            background::load_radio_services(client.clone(), ListTx::new(app, ListKind::Radio, tx));
         }
         Some(SidebarItem::Apps) => {
             enter_browse_view(app, MainView::Apps);
-            background::load_app_services(client.clone(), tx.clone());
+            background::load_app_services(client.clone(), ListTx::new(app, ListKind::Apps, tx));
         }
         Some(SidebarItem::Favourites) => {
             enter_browse_view(app, MainView::Favourites);
@@ -1948,7 +1952,7 @@ async fn activate_sidebar_item(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc
                 app.active_pid().unwrap_or_default(),
                 None,
                 client.clone(),
-                tx.clone(),
+                ListTx::new(app, ListKind::Favourites, tx),
             );
         }
         Some(SidebarItem::Queue) => {
@@ -2390,41 +2394,34 @@ fn select_my_music(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<App
         // Artists are normally loaded on connect; ask again if that failed or isn't done yet.
         MyMusicEntry::Artists => {
             if app.artists.is_empty() {
-                app.is_loading = true;
-                background::load_artists(client.clone(), tx.clone());
+                background::load_artists(client.clone(), ListTx::new(app, ListKind::Artists, tx));
             }
             go_to(app, MainView::Library(LibraryView::Artists));
         }
         MyMusicEntry::AlbumArtists => {
             if app.album_artists.is_empty() {
-                app.is_loading = true;
-                background::load_album_artists(client.clone(), tx.clone());
+                background::load_album_artists(client.clone(), ListTx::new(app, ListKind::AlbumArtists, tx));
             }
             go_to(app, MainView::Library(LibraryView::AlbumArtists));
         }
         MyMusicEntry::RecentlyPlayedArtists => {
-            app.is_loading = true;
-            background::load_recent_artists(50, client.clone(), tx.clone());
+            background::load_recent_artists(50, client.clone(), ListTx::new(app, ListKind::RecentArtists, tx));
             go_to(app, MainView::Library(LibraryView::RecentlyPlayedArtists));
         }
         MyMusicEntry::Albums => {
-            app.is_loading = true;
-            background::load_albums(None, client.clone(), tx.clone());
+            background::load_albums(None, client.clone(), ListTx::new(app, ListKind::Albums, tx));
             go_to(app, MainView::Library(LibraryView::Albums { artist_id: None }));
         }
         MyMusicEntry::NewMusic => {
-            app.is_loading = true;
-            background::load_new_music(50, client.clone(), tx.clone());
+            background::load_new_music(50, client.clone(), ListTx::new(app, ListKind::NewMusic, tx));
             go_to(app, MainView::Library(LibraryView::NewMusic));
         }
         MyMusicEntry::Tracks => {
-            app.is_loading = true;
-            background::load_all_tracks(client.clone(), tx.clone());
+            background::load_all_tracks(client.clone(), ListTx::new(app, ListKind::Tracks, tx));
             go_to(app, MainView::Library(LibraryView::Tracks { album_id: None }));
         }
         MyMusicEntry::Playlists => {
-            app.is_loading = true;
-            background::load_playlists(client.clone(), tx.clone());
+            background::load_playlists(client.clone(), ListTx::new(app, ListKind::Playlists, tx));
             go_to(app, MainView::Library(LibraryView::Playlists));
         }
         MyMusicEntry::Folders => {
@@ -2432,8 +2429,7 @@ fn select_my_music(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<App
             app.folder_nav_stack = vec![];
             app.folder_title = "Folders".to_string();
             go_to(app, MainView::Library(LibraryView::Folder { folder_id: None }));
-            app.is_loading = true;
-            background::load_folder_items(None, client.clone(), tx.clone());
+            background::load_folder_items(None, client.clone(), ListTx::new(app, ListKind::Folder, tx));
         }
         MyMusicEntry::RandomMix => {
             go_to(app, MainView::RandomMix);
@@ -2532,8 +2528,7 @@ fn select_folder_item(
                     folder_id: Some(item.id),
                 });
                 app.main_selected = 0;
-                app.is_loading = true;
-                background::load_folder_items(Some(item.id), client.clone(), tx.clone());
+                background::load_folder_items(Some(item.id), client.clone(), ListTx::new(app, ListKind::Folder, tx));
             }
             FolderItemType::Track => {
                 if let Some(pid) = app.active_pid() {
@@ -2566,14 +2561,14 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
     match item {
         SearchResultItem::Artist(a) => {
             let id = utils::json_id_to_string(&a.id);
-            background::load_albums(Some(id.clone()), client.clone(), tx.clone());
+            background::load_albums(Some(id.clone()), client.clone(), ListTx::new(app, ListKind::Albums, tx));
             go_to(app, MainView::Library(LibraryView::Albums {
                 artist_id: Some(id),
             }));
         }
         SearchResultItem::Album(alb) => {
             let id = utils::json_id_to_string(&alb.id);
-            background::load_tracks(id.clone(), client.clone(), tx.clone());
+            background::load_tracks(id.clone(), client.clone(), ListTx::new(app, ListKind::Tracks, tx));
             go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
         }
         SearchResultItem::Track(t) => {
@@ -2600,7 +2595,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
                 app.app_nav_stack = vec![];
                 app.app_title = item.name.clone();
                 go_to(app, MainView::Apps);
-                background::load_app_items(pid, cmd, item_id, client.clone(), tx.clone());
+                background::load_app_items(pid, cmd, item_id, client.clone(), ListTx::new(app, ListKind::Apps, tx));
             }
         }
         SearchResultItem::RadioItem(item) => {
@@ -2613,8 +2608,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
                 app.radio_nav_stack = vec![];
                 app.radio_title = item.name.clone();
                 go_to(app, MainView::Radio);
-                app.is_loading = true;
-                background::load_radio_items(pid, cmd, item_id, client.clone(), tx.clone());
+                background::load_radio_items(pid, cmd, item_id, client.clone(), ListTx::new(app, ListKind::Radio, tx));
             } else if item.is_playable()
                 && let Some(pid) = app.active_pid()
             {
@@ -2635,8 +2629,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         ) => {
             if let Some(artist) = app.view_artists().and_then(|l| l.get(app.main_selected)) {
                 let id = utils::json_id_to_string(&artist.id);
-                app.is_loading = true;
-                background::load_albums(Some(id.clone()), client.clone(), tx.clone());
+                background::load_albums(Some(id.clone()), client.clone(), ListTx::new(app, ListKind::Albums, tx));
                 go_to(app, MainView::Library(LibraryView::Albums {
                     artist_id: Some(id),
                 }));
@@ -2645,8 +2638,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         MainView::Library(LibraryView::Albums { .. }) => {
             if let Some(album) = app.albums.get(app.main_selected) {
                 let id = utils::json_id_to_string(&album.id);
-                app.is_loading = true;
-                background::load_tracks(id.clone(), client.clone(), tx.clone());
+                background::load_tracks(id.clone(), client.clone(), ListTx::new(app, ListKind::Tracks, tx));
                 go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
             }
         }
@@ -2670,8 +2662,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         MainView::Library(LibraryView::NewMusic) => {
             if let Some(album) = app.new_music.get(app.main_selected) {
                 let id = utils::json_id_to_string(&album.id);
-                app.is_loading = true;
-                background::load_tracks(id.clone(), client.clone(), tx.clone());
+                background::load_tracks(id.clone(), client.clone(), ListTx::new(app, ListKind::Tracks, tx));
                 go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
             }
         }
@@ -2738,8 +2729,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     );
                     app.radio_title = item.name;
                     app.main_selected = 0;
-                    app.is_loading = true;
-                    background::load_radio_items(pid, cmd, item_id, client.clone(), tx.clone());
+                    background::load_radio_items(pid, cmd, item_id, client.clone(), ListTx::new(app, ListKind::Radio, tx));
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
@@ -2773,8 +2763,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     );
                     app.app_title = item.name;
                     app.main_selected = 0;
-                    app.is_loading = true;
-                    background::load_app_items(pid, cmd, item_id, client.clone(), tx.clone());
+                    background::load_app_items(pid, cmd, item_id, client.clone(), ListTx::new(app, ListKind::Apps, tx));
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
@@ -2801,14 +2790,13 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     });
                     app.app_title = item.name.clone();
                     app.main_selected = 0;
-                    app.is_loading = true;
                     app.main_view = MainView::Apps;
                     background::load_app_items(
                         pid,
                         item_cmd,
                         item.item_id,
                         client.clone(),
-                        tx.clone(),
+                        ListTx::new(app, ListKind::Apps, tx),
                     );
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
@@ -2835,8 +2823,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     );
                     app.fav_title = item.name;
                     app.main_selected = 0;
-                    app.is_loading = true;
-                    background::load_fav_items(pid, Some(item_id), client.clone(), tx.clone());
+                    background::load_fav_items(pid, Some(item_id), client.clone(), ListTx::new(app, ListKind::Favourites, tx));
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
@@ -3410,7 +3397,7 @@ pub async fn handle_search_input_key(
                     app.radio_services.clone(),
                     player_id,
                     client.clone(),
-                    tx.clone(),
+                    ListTx::new(app, ListKind::Search, tx),
                 );
                 app.search_input_active = false;
                 app.search_cursor_pos = 0;
@@ -3452,7 +3439,6 @@ pub async fn handle_app_search_input_key(
             if !app.app_search_query.is_empty() {
                 app.app_search_results = vec![];
                 app.main_selected = 0;
-                app.is_loading = true;
                 let player_id = app.active_pid().unwrap_or_default();
                 background::trigger_app_specific_search(
                     app.app_search_query.clone(),
@@ -3460,7 +3446,7 @@ pub async fn handle_app_search_input_key(
                     item_id,
                     player_id,
                     client.clone(),
-                    tx.clone(),
+                    ListTx::new(app, ListKind::AppSearch, tx),
                 );
                 app.app_search_input_active = false;
                 app.app_search_cursor_pos = 0;
@@ -3811,6 +3797,89 @@ mod tests {
         assert_eq!(names(&x.app.app_services), ["Spotty"]);
     }
 
+    /// The reply to the newest request for `kind`, as its background task would send it.
+    fn reply_to(x: &Ctx, kind: ListKind, list: AppMsg) -> AppMsg {
+        AppMsg::List { kind, id: x.app.pending_loads[&kind], reply: Some(Box::new(list)) }
+    }
+
+    async fn receive(x: &mut Ctx, msg: AppMsg) {
+        crate::handle_msg(&mut x.app, msg, &x.client, &x.tx).await;
+    }
+
+    // Regression: replies weren't tied to what was asked for, so the last one to arrive won and a
+    // screen could list another album's tracks.
+    #[tokio::test]
+    async fn a_late_reply_does_not_replace_the_list_on_screen() {
+        let track = |t: &str| serde_json::from_value::<Track>(json!({"id": 1, "title": t})).unwrap();
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Library(LibraryView::Albums { artist_id: None });
+        x.app.albums = vec![album(0), album(1)];
+
+        select(&mut x, 0).await;
+        let late = reply_to(&x, ListKind::Tracks, AppMsg::TracksLoaded(vec![track("from album 0")]));
+        navigate_back(&mut x.app);
+        select(&mut x, 1).await;
+        let wanted = reply_to(&x, ListKind::Tracks, AppMsg::TracksLoaded(vec![track("from album 1")]));
+        receive(&mut x, wanted).await;
+        receive(&mut x, late).await;
+        assert_eq!(x.app.tracks[0].title, "from album 1");
+    }
+
+    #[tokio::test]
+    async fn a_submenu_reply_after_back_is_ignored() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Radio;
+        x.app.radio_items = vec![folder("TuneIn"), folder("Local")];
+        select(&mut x, 1).await;
+        assert!(x.app.is_loading());
+        let late = reply_to(&x, ListKind::Radio, AppMsg::RadioItemsLoaded(vec![folder("station")]));
+        navigate_back(&mut x.app);
+        receive(&mut x, late).await;
+        assert_eq!(names(&x.app.radio_items), ["TuneIn", "Local"]);
+        assert!(!x.app.is_loading());
+    }
+
+    // Regression: several replies reset the cursor in whatever view was open when they arrived.
+    #[tokio::test]
+    async fn a_reply_for_another_view_leaves_the_cursor_alone() {
+        let mut x = ctx(&["A"], "A").await;
+        for (kind, list) in [
+            (ListKind::Favourites, AppMsg::FavItemsLoaded(vec![])),
+            (ListKind::Folder, AppMsg::FolderItemsLoaded(vec![])),
+            (ListKind::Search, AppMsg::SearchResultsLoaded(vec![])),
+            (ListKind::AppSearch, AppMsg::AppSearchResultsLoaded(vec![])),
+        ] {
+            x.app.begin_load(kind);
+            jump_to(&mut x.app, MainView::Queue);
+            x.app.main_selected = 7;
+            let reply = reply_to(&x, kind, list);
+            receive(&mut x, reply).await;
+            assert_eq!(x.app.main_selected, 7, "{kind:?}");
+        }
+    }
+
+    // Regression: failed requests were dropped silently, leaving "Loading..." up or the previous
+    // artist's albums on screen.
+    #[tokio::test]
+    async fn a_failed_load_ends_with_a_message() {
+        let mut x = ctx(&["A"], "A").await;
+        let (tx, mut rx) = mpsc::channel(8);
+        x.tx = tx;
+        x.client = Arc::new(LmsClient::new("http://127.0.0.1:1/jsonrpc.js".into(), None));
+        x.app.main_view = MainView::Library(LibraryView::Artists);
+        x.app.artists = vec![artist(1)];
+        x.app.albums = vec![album(9)]; // left over from another artist
+        select(&mut x, 0).await;
+        assert!(x.app.albums.is_empty() && x.app.is_loading());
+
+        let reply = rx.recv().await.unwrap();
+        receive(&mut x, reply).await;
+        assert!(!x.app.is_loading());
+        assert_eq!(x.app.status_message.as_deref(), Some("Couldn't load the list"));
+    }
+
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one
     // level down, so Back showed the parent under the child's title and then lost items.
     #[tokio::test]
@@ -3935,7 +4004,7 @@ mod tests {
             x.app.main_selected = MyMusicEntry::ALL.iter().position(|e| *e == entry).unwrap();
             select_my_music(&mut x.app, &x.client, &x.tx);
         }
-        assert!(x.app.is_loading);
+        assert!(x.app.is_loading());
         let calls = x.lms.wait_for_calls(2).await;
         assert!(calls.iter().all(|c| c[1][0] == "artists"), "{calls:?}");
     }

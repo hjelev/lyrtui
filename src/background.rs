@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::api::{Album, Artist, DstmProvider, LmsClient, RadioItem, RandomMixKind};
-use crate::app::{App, AppMsg, SearchResultItem, SearchScope};
+use crate::app::{App, AppMsg, ListKind, SearchResultItem, SearchScope};
 use crate::utils;
 
 /// Now-playing poll cadence: fast while playing (smooth progress bar), backed off otherwise.
@@ -66,6 +66,38 @@ pub fn spawn_artwork_fetch(url: String, client: Arc<LmsClient>, tx: mpsc::Sender
         if ok.is_none() {
             let _ = tx.send(AppMsg::ArtworkFetchFailed(url)).await;
         }
+    });
+}
+
+/// Where a list request sends its reply: tagged, so a reply that is no longer wanted is ignored.
+pub struct ListTx {
+    kind: ListKind,
+    id: u64,
+    tx: mpsc::Sender<AppMsg>,
+}
+
+impl ListTx {
+    /// Start a request for `kind`, superseding any earlier one.
+    pub fn new(app: &mut App, kind: ListKind, tx: &mpsc::Sender<AppMsg>) -> Self {
+        Self { kind, id: app.begin_load(kind), tx: tx.clone() }
+    }
+
+    async fn send(self, reply: Option<AppMsg>) {
+        let (kind, id, reply) = (self.kind, self.id, reply.map(Box::new));
+        let _ = self.tx.send(AppMsg::List { kind, id, reply }).await;
+    }
+}
+
+/// `spawn_if_ok` for list requests, which report failures too so that loading always ends.
+fn spawn_list<F, Fut, T>(client: Arc<LmsClient>, tx: ListTx, op: F, wrap: fn(T) -> AppMsg)
+where
+    F: FnOnce(Arc<LmsClient>) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::spawn(async move {
+        let reply = op(client).await.ok().map(wrap);
+        tx.send(reply).await;
     });
 }
 
@@ -154,7 +186,7 @@ pub fn trigger_search(
     radio_services: Vec<RadioItem>,
     player_id: String,
     client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
+    tx: ListTx,
 ) {
     tokio::spawn(async move {
         let mut results = Vec::new();
@@ -239,7 +271,7 @@ pub fn trigger_search(
             }
         }
 
-        let _ = tx.send(AppMsg::SearchResultsLoaded(results)).await;
+        tx.send(Some(AppMsg::SearchResultsLoaded(results))).await;
     });
 }
 
@@ -249,20 +281,18 @@ pub fn trigger_app_specific_search(
     item_id: Option<String>,
     player_id: String,
     client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
+    tx: ListTx,
 ) {
     tokio::spawn(async move {
-        if let Ok(items) = client
+        let items = client
             .search_app_via_item(&player_id, &cmd, item_id.as_deref(), &query)
-            .await
-        {
-            let _ = tx.send(AppMsg::AppSearchResultsLoaded(items)).await;
-        }
+            .await;
+        tx.send(items.ok().map(AppMsg::AppSearchResultsLoaded)).await;
     });
 }
 
-pub fn load_albums(artist_id: Option<String>, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_albums(artist_id: Option<String>, client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_albums(artist_id.as_deref()).await },
@@ -270,8 +300,24 @@ pub fn load_albums(artist_id: Option<String>, client: Arc<LmsClient>, tx: mpsc::
     );
 }
 
-pub fn load_radio_services(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
+/// Refresh the top-level Radio and Apps lists after (re)connecting, which searches use as well.
+pub fn refresh_services(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
     spawn_if_ok(
+        client.clone(),
+        tx.clone(),
+        |c| async move { c.get_apps().await },
+        AppMsg::AppServicesLoaded,
+    );
+    spawn_if_ok(
+        client,
+        tx,
+        |c| async move { c.get_radio_services().await },
+        AppMsg::RadioServicesLoaded,
+    );
+}
+
+pub fn load_radio_services(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_radio_services().await },
@@ -284,9 +330,9 @@ pub fn load_radio_items(
     cmd: String,
     item_id: Option<String>,
     client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
+    tx: ListTx,
 ) {
-    spawn_if_ok(
+    spawn_list(
         client,
         tx,
         |c| async move { c.browse_radio(&player_id, &cmd, item_id.as_deref()).await },
@@ -298,9 +344,9 @@ pub fn load_fav_items(
     player_id: String,
     item_id: Option<String>,
     client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
+    tx: ListTx,
 ) {
-    spawn_if_ok(
+    spawn_list(
         client,
         tx,
         |c| async move {
@@ -311,8 +357,8 @@ pub fn load_fav_items(
     );
 }
 
-pub fn load_app_services(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_app_services(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_apps().await },
@@ -325,14 +371,14 @@ pub fn load_app_items(
     cmd: String,
     item_id: Option<String>,
     client: Arc<LmsClient>,
-    tx: mpsc::Sender<AppMsg>,
+    tx: ListTx,
 ) {
     tokio::spawn(async move {
         let Ok(mut items) = client
             .browse_radio(&player_id, &cmd, item_id.as_deref())
             .await
         else {
-            return;
+            return tx.send(None).await;
         };
         if cmd == "radioparadise" {
             let mut set = tokio::task::JoinSet::new();
@@ -348,7 +394,7 @@ pub fn load_app_items(
                 items[i].artwork_url = Some(url);
             }
         }
-        let _ = tx.send(AppMsg::AppItemsLoaded(items)).await;
+        tx.send(Some(AppMsg::AppItemsLoaded(items))).await;
     });
 }
 
@@ -357,8 +403,8 @@ fn rp_channel_num(item_id: Option<&str>) -> Option<u8> {
     item_id?.split('.').nth(1)?.parse().ok()
 }
 
-pub fn load_folder_items(folder_id: Option<u32>, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_folder_items(folder_id: Option<u32>, client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         move |c| async move { c.browse_music_folder(folder_id).await },
@@ -382,25 +428,16 @@ pub fn load_library(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
     });
 }
 
-/// Load artists for an open, still empty view. On failure it is sent an empty list, so it doesn't
-/// show "Loading..." forever.
-pub fn load_artists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    tokio::spawn(async move {
-        let artists = client.get_artists().await.unwrap_or_default();
-        let _ = tx.send(AppMsg::ArtistsLoaded(artists)).await;
-    });
+pub fn load_artists(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(client, tx, |c| async move { c.get_artists().await }, AppMsg::ArtistsLoaded);
 }
 
-/// Album-artist counterpart of [`load_artists`].
-pub fn load_album_artists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    tokio::spawn(async move {
-        let artists = client.get_album_artists().await.unwrap_or_default();
-        let _ = tx.send(AppMsg::AlbumArtistsLoaded(artists)).await;
-    });
+pub fn load_album_artists(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(client, tx, |c| async move { c.get_album_artists().await }, AppMsg::AlbumArtistsLoaded);
 }
 
-pub fn load_playlists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_playlists(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_playlists().await },
@@ -408,8 +445,8 @@ pub fn load_playlists(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
     );
 }
 
-pub fn load_all_tracks(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_all_tracks(client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_all_tracks().await },
@@ -417,8 +454,8 @@ pub fn load_all_tracks(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
     );
 }
 
-pub fn load_recent_artists(limit: usize, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_recent_artists(limit: usize, client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         move |c| async move { c.get_recently_played_artists(limit).await },
@@ -426,8 +463,8 @@ pub fn load_recent_artists(limit: usize, client: Arc<LmsClient>, tx: mpsc::Sende
     );
 }
 
-pub fn load_new_music(limit: usize, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_new_music(limit: usize, client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         move |c| async move { c.get_new_music(limit).await },
@@ -435,8 +472,8 @@ pub fn load_new_music(limit: usize, client: Arc<LmsClient>, tx: mpsc::Sender<App
     );
 }
 
-pub fn load_tracks(album_id: String, client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
-    spawn_if_ok(
+pub fn load_tracks(album_id: String, client: Arc<LmsClient>, tx: ListTx) {
+    spawn_list(
         client,
         tx,
         |c| async move { c.get_tracks(&album_id).await },

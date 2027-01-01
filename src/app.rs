@@ -141,6 +141,46 @@ pub enum FilterBackup {
     Items(Vec<RadioItem>),
 }
 
+/// A list on screen that is loaded on request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListKind {
+    Artists,
+    AlbumArtists,
+    RecentArtists,
+    Albums,
+    NewMusic,
+    Tracks,
+    Playlists,
+    Folder,
+    Radio,
+    Apps,
+    Favourites,
+    Search,
+    AppSearch,
+}
+
+impl ListKind {
+    /// The list `view` shows, if it is one of these.
+    pub fn of(view: &MainView) -> Option<Self> {
+        Some(match view {
+            MainView::Library(LibraryView::Artists) => Self::Artists,
+            MainView::Library(LibraryView::AlbumArtists) => Self::AlbumArtists,
+            MainView::Library(LibraryView::RecentlyPlayedArtists) => Self::RecentArtists,
+            MainView::Library(LibraryView::Albums { .. }) => Self::Albums,
+            MainView::Library(LibraryView::NewMusic) => Self::NewMusic,
+            MainView::Library(LibraryView::Tracks { .. }) => Self::Tracks,
+            MainView::Library(LibraryView::Playlists) => Self::Playlists,
+            MainView::Library(LibraryView::Folder { .. }) => Self::Folder,
+            MainView::Radio => Self::Radio,
+            MainView::Apps => Self::Apps,
+            MainView::Favourites => Self::Favourites,
+            MainView::Search => Self::Search,
+            MainView::AppSearch { .. } => Self::AppSearch,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum SearchResultItem {
     Artist(Artist),
@@ -499,8 +539,9 @@ pub struct App {
     pub disable_auto_colors: bool,
     pub accent_lightness: u8,
 
-    /// True while a background navigation fetch is in-flight (triggers loading indicator in UI).
-    pub is_loading: bool,
+    /// Newest request still in flight for each list. Only its reply is accepted: see `begin_load`.
+    pub pending_loads: HashMap<ListKind, u64>,
+    pub last_load_id: u64,
 
     pub help_scroll: u16,
     /// Visible line count of the Help panel, written by `draw_help` each frame and read by
@@ -628,7 +669,8 @@ impl App {
             app_search_results: vec![],
             app_search_input_active: false,
             local_filter: None,
-            is_loading: false,
+            pending_loads: HashMap::new(),
+            last_load_id: 0,
             use_nerd_icons: false,
             full_art_mode: false,
             accent_color: None,
@@ -664,6 +706,7 @@ impl App {
     /// Drop everything loaded from the server's library, for when the app moves to another server:
     /// ids are only valid on the server they came from. Leaves any library view that shows it.
     pub fn forget_library(&mut self) {
+        self.pending_loads.clear();
         self.local_filter = None; // its backup is a copy of one of these lists
         self.artists.clear();
         self.album_artists.clear();
@@ -693,6 +736,47 @@ impl App {
             .or(self.active_player.as_ref().filter(listed))
             .or(players.first().map(|p| &p.playerid))
             .cloned()
+    }
+
+    /// Register a new request for `kind` and return its id; replies to older ones are ignored from
+    /// now on. Empties the list, as what it holds belongs to another item. The exceptions are the
+    /// lists that always have the same contents, which stay visible while they are refreshed.
+    pub fn begin_load(&mut self, kind: ListKind) -> u64 {
+        match kind {
+            ListKind::Artists | ListKind::AlbumArtists | ListKind::Playlists => {}
+            ListKind::RecentArtists => self.recent_artists.clear(),
+            ListKind::Albums => self.albums.clear(),
+            ListKind::NewMusic => self.new_music.clear(),
+            ListKind::Tracks => self.tracks.clear(),
+            ListKind::Folder => self.folder_items.clear(),
+            ListKind::Radio => self.radio_items.clear(),
+            ListKind::Apps => self.app_items.clear(),
+            ListKind::Favourites => self.fav_items.clear(),
+            ListKind::Search => self.search_results.clear(),
+            ListKind::AppSearch => self.app_search_results.clear(),
+        }
+        self.last_load_id += 1;
+        self.pending_loads.insert(kind, self.last_load_id);
+        self.last_load_id
+    }
+
+    /// Whether a reply to request `id` is still wanted. Settles the request if so.
+    pub fn finish_load(&mut self, kind: ListKind, id: u64) -> bool {
+        let wanted = self.pending_loads.get(&kind) == Some(&id);
+        if wanted {
+            self.pending_loads.remove(&kind);
+        }
+        wanted
+    }
+
+    /// Ignore the reply to any request for `kind`: the list was just restored to an older level.
+    pub fn cancel_load(&mut self, kind: ListKind) {
+        self.pending_loads.remove(&kind);
+    }
+
+    /// Whether the list on screen is still being fetched.
+    pub fn is_loading(&self) -> bool {
+        ListKind::of(&self.main_view).is_some_and(|k| self.pending_loads.contains_key(&k))
     }
 
     /// Whether the top level of Radio or Apps is on screen. An empty nav stack alone doesn't say so:
@@ -726,6 +810,8 @@ impl App {
 
 // Messages sent from background tasks to the app
 pub enum AppMsg {
+    /// The reply to a `begin_load` request: the list, or `None` if it couldn't be fetched.
+    List { kind: ListKind, id: u64, reply: Option<Box<AppMsg>> },
     Connected,
     Disconnected,
     AuthFailed,

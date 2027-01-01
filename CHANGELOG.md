@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening the `/` filter before a list had finished loading threw the loaded list away when the filter was closed
 - *Back* skipped levels (an album opened from an artist went to all albums, then to My Music) and could jump to an old search. It now retraces your steps one at a time, with the cursor where you left it
 - Reconnecting to the server replaced an open Radio or Apps submenu with the top-level list, and opening a search result could break later Radios and Apps searches
+- A slow reply from the server could replace the list you had moved on to, or move the cursor in another view
+- A list that failed to load showed "Loading..." forever, or kept the previous list on screen; it now says so. Global search shows "Searching..." instead of "No results found" while it runs
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

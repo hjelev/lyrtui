@@ -1204,7 +1204,7 @@ fn draw_library(
                     line2: Line::from(Span::styled(sub.to_string(), Style::default().fg(mid))),
                     duration: None,
                 }
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
         LibraryView::Tracks { album_id } => {
             let label = if album_id.is_some() { "Tracks" } else { "All Tracks" };
@@ -1228,7 +1228,7 @@ fn draw_library(
                     })
                 });
                 track_row_item(t, i, is_current, thumb_url, mid, app.use_nerd_icons)
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
         LibraryView::Folder { .. } => {
             let breadcrumb = breadcrumb_str(
@@ -1271,7 +1271,7 @@ fn draw_library(
                     line2: Line::from(Span::styled(label, Style::default().fg(mid))),
                     duration,
                 }
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
         LibraryView::Playlists => {
             let total = app.playlists.len();
@@ -1288,7 +1288,7 @@ fn draw_library(
                     line2: Line::from(Span::styled("playlist", Style::default().fg(mid))),
                     duration: None,
                 }
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
         LibraryView::RecentlyPlayedArtists => {
             let total = app.recent_artists.len();
@@ -1304,7 +1304,7 @@ fn draw_library(
                     )),
                     duration: None,
                 }
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
         LibraryView::NewMusic => {
             let total = app.new_music.len();
@@ -1318,7 +1318,7 @@ fn draw_library(
                     line2: Line::from(Span::styled(sub.to_string(), Style::default().fg(mid))),
                     duration: None,
                 }
-            }, app.is_loading, state, thumbnails);
+            }, app.is_loading(), state, thumbnails);
         }
     }
 }
@@ -1638,7 +1638,7 @@ fn draw_browse_list(
         },
         app.main_selected,
         focused,
-        app.is_loading,
+        app.is_loading(),
         state,
         thumbnails,
         accent,
@@ -1880,7 +1880,7 @@ fn draw_search(
     let results_area = chunks[2];
 
     if app.search_results.is_empty() {
-        let msg = search_empty_msg(false, app.search_query.is_empty());
+        let msg = search_empty_msg(app.is_loading(), app.search_query.is_empty());
         draw_centered_msg(f, results_area, msg, mid);
         return;
     }
@@ -2022,7 +2022,7 @@ fn draw_app_search(
     let results_area = chunks[1];
 
     if app.app_search_results.is_empty() {
-        let msg = search_empty_msg(app.is_loading, app.app_search_query.is_empty());
+        let msg = search_empty_msg(app.is_loading(), app.app_search_query.is_empty());
         draw_centered_msg(f, results_area, msg, mid);
         return;
     }
