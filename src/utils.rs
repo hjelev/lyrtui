@@ -235,12 +235,7 @@ pub fn has_overlay(app: &App) -> bool {
 }
 
 pub fn update_status_height(app: &mut App, term_height: u16, base_height: u16) {
-    let fw = app.font_size.0.max(1) as u32;
-    let fh = app.font_size.1.max(1) as u32;
-    let dyn_sh = (term_height / 3).max(base_height);
-    app.status_height = dyn_sh;
-    let inner_h = dyn_sh.saturating_sub(2);
-    app.art_col_w = ((inner_h as u32 * fh) / fw).max(4) as u16;
+    app.status_height = (term_height / 3).max(base_height);
 }
 
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {

@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `a` and "Add folder" in Radios and Apps put menu entries in the queue as if they were streams
 - Tracks from apps found in the global search could not be played, queued or added to favourites
 - Clicking *OK* or *Cancel* in the config menu missed by one row on some terminal sizes
+- The Now Playing bar's buttons, seek bar and title were clickable beside where they were drawn unless the cover was square; the same went for the player name in Big Art Mode
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

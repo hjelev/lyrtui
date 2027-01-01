@@ -551,11 +551,7 @@ pub async fn handle_mouse_event(
             handle_action(app, Action::Back, client, tx, vol_sync_tx).await;
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            let ctrl_rects = ui::compute_statusbar_control_rects(
-                terminal_area,
-                app.status_height,
-                app.art_col_w,
-            );
+            let ctrl_rects = ui::compute_statusbar_control_rects(terminal_area, app);
             let ctrl_hit = ctrl_rects
                 .iter()
                 .enumerate()
@@ -569,18 +565,12 @@ pub async fn handle_mouse_event(
                     vol_sync_tx,
                 )
                 .await;
-            } else if let Some(bar) = Some(ui::compute_statusbar_progress_rect(
-                terminal_area,
-                app.status_height,
-                app.art_col_w,
-                app,
-            ))
+            } else if let Some(bar) = Some(ui::compute_statusbar_progress_rect(terminal_area, app))
             .filter(|b| point_in(col, row, *b))
             {
                 seek_to_click(app, client, col, bar);
             } else {
-                let art_rect =
-                    ui::compute_statusbar_art_rect(terminal_area, app.status_height, app.art_col_w);
+                let art_rect = ui::compute_statusbar_art_rect(terminal_area, app);
                 if point_in(col, row, art_rect) && app.now_playing.is_some() {
                     enter_full_art(app);
                     cfg.full_art_mode = true;
@@ -604,11 +594,7 @@ pub async fn handle_mouse_event(
                 return;
             }
 
-            let np_title_rect = ui::compute_statusbar_np_title_rect(
-                terminal_area,
-                app.status_height,
-                app.art_col_w,
-            );
+            let np_title_rect = ui::compute_statusbar_np_title_rect(terminal_area, app);
             if point_in(col, row, np_title_rect) && app.now_playing.is_some() {
                 let idx = now_playing_queue_index(app);
                 if matches!(app.main_view, MainView::Queue) {

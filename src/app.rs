@@ -513,8 +513,6 @@ pub struct App {
     pub delete_queue_selected_button: u8, // 0 = OK, 1 = Cancel
     /// Height (in terminal rows) of the Now Playing panel, computed from font metrics.
     pub status_height: u16,
-    /// Width (in terminal columns) of the album-art cell in the Now Playing panel.
-    pub art_col_w: u16,
 
     // Search state
     pub search_query: String,
@@ -657,7 +655,6 @@ impl App {
             confirm_delete_queue_item: None,
             delete_queue_selected_button: 0,
             status_height: 11, // overwritten in run() from picker font metrics
-            art_col_w: 16,     // overwritten in run() from picker font metrics
             search_query: String::new(),
             search_cursor_pos: 0,
             search_results: vec![],

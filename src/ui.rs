@@ -428,47 +428,59 @@ pub fn search_scope_at_col(col: u16, tab_bar: Rect, use_nerd_icons: bool) -> Opt
     Some(SearchScope::All)
 }
 
-/// Returns the six clickable button rects in the Now Playing controls row: [Prev, PlayPause, Stop, Next, Shuffle, Repeat].
-pub fn compute_statusbar_control_rects(
-    area: Rect,
-    status_height: u16,
-    art_col_w: u16,
-) -> [Rect; 8] {
+/// Splits the Now Playing bar's inner area into (album art, track info). Used for drawing and for
+/// click handling, so the two agree whatever shape the current cover has.
+fn split_statusbar(app: &App, inner: Rect) -> (Rect, Rect) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(art_rendered_cols(app, inner)),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .split(inner);
+    (cols[0], cols[2])
+}
+
+/// [`split_statusbar`] starting from the whole terminal area.
+fn statusbar_areas(area: Rect, app: &App) -> (Rect, Rect) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(1),
-            Constraint::Length(status_height),
+            Constraint::Length(app.status_height),
             Constraint::Length(1),
         ])
         .split(area);
-    let status_inner = Rect::new(
+    let inner = Rect::new(
         outer[1].x + 1,
         outer[1].y + 1,
         outer[1].width.saturating_sub(2),
         outer[1].height.saturating_sub(2),
     );
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(art_col_w),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(status_inner);
-    let rows = Layout::default()
+    split_statusbar(app, inner)
+}
+
+/// The rows of the track info: [title, artist, album, spacer, controls, empty, progress].
+fn statusbar_info_rows(info: Rect) -> std::rc::Rc<[Rect]> {
+    Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // title
-            Constraint::Length(1), // artist
-            Constraint::Length(1), // album
-            Constraint::Min(0),    // flexible spacer
-            Constraint::Length(1), // controls
-            Constraint::Length(1), // empty line
-            Constraint::Length(1), // progress
+            Constraint::Length(1), // [0] title
+            Constraint::Length(1), // [1] artist
+            Constraint::Length(1), // [2] album
+            Constraint::Min(0),    // [3] flexible spacer
+            Constraint::Length(1), // [4] playback controls
+            Constraint::Length(1), // [5] empty line
+            Constraint::Length(1), // [6] progress bar
         ])
-        .split(cols[2]);
-    let ctrl = rows[4];
+        .split(info)
+}
+
+/// Returns the six clickable button rects in the Now Playing controls row: [Prev, PlayPause, Stop, Next, Shuffle, Repeat].
+pub fn compute_statusbar_control_rects(area: Rect, app: &App) -> [Rect; 8] {
+    let (_, info) = statusbar_areas(area, app);
+    let ctrl = statusbar_info_rows(info)[4];
     let btn_w: u16 = 3;
     let gap: u16 = 1;
     let sep: u16 = 2;
@@ -501,47 +513,9 @@ fn progress_fill_rect(prog: Rect, use_nerd_icons: bool) -> Rect {
 }
 
 /// Returns the clickable progress-bar fill rect in the bottom status bar.
-pub fn compute_statusbar_progress_rect(
-    area: Rect,
-    status_height: u16,
-    art_col_w: u16,
-    app: &App,
-) -> Rect {
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(status_height),
-            Constraint::Length(1),
-        ])
-        .split(area);
-    let status_inner = Rect::new(
-        outer[1].x + 1,
-        outer[1].y + 1,
-        outer[1].width.saturating_sub(2),
-        outer[1].height.saturating_sub(2),
-    );
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(art_col_w),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(status_inner);
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // title
-            Constraint::Length(1), // artist
-            Constraint::Length(1), // album
-            Constraint::Min(0),    // flexible spacer
-            Constraint::Length(1), // controls
-            Constraint::Length(1), // empty line
-            Constraint::Length(1), // progress
-        ])
-        .split(cols[2]);
-    progress_fill_rect(rows[6], app.use_nerd_icons)
+pub fn compute_statusbar_progress_rect(area: Rect, app: &App) -> Rect {
+    let (_, info) = statusbar_areas(area, app);
+    progress_fill_rect(statusbar_info_rows(info)[6], app.use_nerd_icons)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2274,25 +2248,14 @@ fn draw_statusbar(f: &mut Frame, app: &App, area: Rect, album_art: Option<&mut S
         return;
     };
 
-    // Compute art column width from actual image dimensions so the image fills the full height.
-    let art_col_w = art_rendered_cols(app, Rect::new(inner.x, inner.y, inner.width, inner.height));
-
-    // Split: art column | 1-col gap | info column
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(art_col_w),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(inner);
+    let (art, info) = split_statusbar(app, inner);
 
     if let Some(proto) = album_art {
         let img = StatefulImage::<StatefulProtocol>::default().resize(Resize::Scale(None));
-        f.render_stateful_widget(img, cols[0], proto);
+        f.render_stateful_widget(img, art, proto);
     }
 
-    draw_now_playing_info(f, app, np, cols[2], false);
+    draw_now_playing_info(f, app, np, info, false);
 }
 
 fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, bigscreen: bool) {
@@ -2313,18 +2276,7 @@ fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, 
             ])
             .split(area)
     } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1), // [0] title
-                Constraint::Length(1), // [1] artist
-                Constraint::Length(1), // [2] album
-                Constraint::Min(0),    // [3] flexible spacer
-                Constraint::Length(1), // [4] playback controls
-                Constraint::Length(1), // [5] empty line
-                Constraint::Length(1), // [6] progress bar
-            ])
-            .split(area)
+        statusbar_info_rows(area)
     };
     let ctrl_row = if bigscreen { 6 } else { 4 };
     let progress_row = if bigscreen { 8 } else { 6 };
@@ -3223,7 +3175,7 @@ fn compute_full_art_np_block_rect(area: Rect, app: &App) -> Rect {
     info_rows[0]
 }
 
-/// Returns the rect covering the player name area in the Now Playing block border (left title).
+/// Returns the rect covering the player name area in the Now Playing block border (centred title).
 pub fn compute_full_art_footer_player_rect(area: Rect, app: &App) -> Rect {
     let np_rect = compute_full_art_np_block_rect(area, app);
     let player_icon = icon_player_dot(app.use_nerd_icons);
@@ -3233,9 +3185,10 @@ pub fn compute_full_art_footer_player_rect(area: Rect, app: &App) -> Rect {
         .and_then(|id| app.players.iter().find(|p| &p.playerid == id))
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Now Playing".to_string());
-    // Left title: " {player_icon} {player_name} " — starts after the left corner char
-    let w = (1 + player_icon.chars().count() + 1 + player_name.chars().count() + 1) as u16;
-    Rect::new(np_rect.x + 1, np_rect.y, w.min(np_rect.width.saturating_sub(2)), 1)
+    // Centred title " {player_icon} {player_name} ", placed between the corners as ratatui does.
+    let w = Line::raw(format!(" {player_icon} {player_name} ")).width() as u16;
+    let inner_w = np_rect.width.saturating_sub(2);
+    Rect::new(np_rect.x + 1 + inner_w.saturating_sub(w) / 2, np_rect.y, w.min(inner_w), 1)
 }
 
 /// Returns the rect of the volume icon in the Now Playing block border (right title).
@@ -3323,54 +3276,14 @@ pub fn compute_statusbar_title_area(area: Rect, status_height: u16) -> Rect {
 }
 
 /// Returns the album art column rect inside the Now Playing status bar.
-pub fn compute_statusbar_art_rect(area: Rect, status_height: u16, art_col_w: u16) -> Rect {
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(status_height),
-            Constraint::Length(1),
-        ])
-        .split(area);
-    let status_inner = Rect::new(
-        outer[1].x + 1,
-        outer[1].y + 1,
-        outer[1].width.saturating_sub(2),
-        outer[1].height.saturating_sub(2),
-    );
-    Rect::new(
-        status_inner.x,
-        status_inner.y,
-        art_col_w.min(status_inner.width),
-        status_inner.height,
-    )
+pub fn compute_statusbar_art_rect(area: Rect, app: &App) -> Rect {
+    statusbar_areas(area, app).0
 }
 
 /// Returns the rect for the song title row in the Now Playing status bar info column.
-pub fn compute_statusbar_np_title_rect(area: Rect, status_height: u16, art_col_w: u16) -> Rect {
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(1),
-            Constraint::Length(status_height),
-            Constraint::Length(1),
-        ])
-        .split(area);
-    let status_inner = Rect::new(
-        outer[1].x + 1,
-        outer[1].y + 1,
-        outer[1].width.saturating_sub(2),
-        outer[1].height.saturating_sub(2),
-    );
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(art_col_w),
-            Constraint::Length(1),
-            Constraint::Min(1),
-        ])
-        .split(status_inner);
-    Rect::new(cols[2].x, cols[2].y, cols[2].width, 1)
+pub fn compute_statusbar_np_title_rect(area: Rect, app: &App) -> Rect {
+    let (_, info) = statusbar_areas(area, app);
+    Rect { height: 1, ..info }
 }
 
 pub fn compute_context_menu_rect(area: Rect, option_count: usize) -> Rect {
@@ -4247,6 +4160,61 @@ mod tests {
             let area = Rect::new(0, 0, 120, height);
             let drawn = find(&render(&app, area), "[ OK ]").unwrap().1;
             assert_eq!(compute_config_modal_button_rects(area, 0).1[0].y, drawn, "height {height}");
+        }
+    }
+
+    fn playing_app(name: &str) -> App {
+        let mut app = connected_app();
+        app.players = vec![serde_json::from_value(serde_json::json!({"playerid": "A", "name": name})).unwrap()];
+        app.active_player = Some("A".into());
+        app.now_playing = Some(NowPlaying {
+            title: "Some Song".into(),
+            artist: String::new(),
+            album: String::new(),
+            year: None,
+            duration: 200.0,
+            elapsed: 0.0,
+            volume: 40,
+            is_playing: true,
+            shuffle: 0,
+            repeat: 0,
+            artwork_url: None,
+            playlist_cur_index: Some(0),
+            playlist_tracks: Some(1),
+            playlist_timestamp: 1.0,
+        });
+        app
+    }
+
+    // Regression: the click areas assumed a square cover, so with any other shape, or none, the
+    // buttons, the seek bar and the title were drawn to one side of where they could be clicked.
+    #[test]
+    fn now_playing_bar_is_clickable_where_it_is_drawn() {
+        let area = Rect::new(0, 0, 120, 50);
+        let mut app = playing_app("Kitchen");
+        for cover in [None, Some((600, 600)), Some((1280, 720)), Some((300, 600))] {
+            app.art_image_size = cover;
+            let frame = render(&app, area);
+            let stop = find(&frame, " ■ ").unwrap();
+            let rect = compute_statusbar_control_rects(area, &app)[2];
+            assert_eq!((rect.x, rect.y), stop, "cover {cover:?}");
+            let title = compute_statusbar_np_title_rect(area, &app);
+            let (x, y) = find(&frame, "Some Song").unwrap();
+            assert!(title.y == y && title.x <= x && x < title.x + 4, "cover {cover:?}");
+            assert_eq!(compute_statusbar_art_rect(area, &app).right() + 1, title.x);
+        }
+    }
+
+    // Regression: the name is drawn in the middle of the border, but was clickable on the left.
+    #[test]
+    fn big_art_player_name_is_clickable_where_it_is_drawn() {
+        for (width, name) in [(120, "Kitchen"), (121, "Kitchen"), (120, "Den"), (160, "Спалня")] {
+            let area = Rect::new(0, 0, width, 50);
+            let mut app = playing_app(name);
+            app.full_art_mode = true;
+            let (x, y) = find(&render(&app, area), name).unwrap();
+            let rect = compute_full_art_footer_player_rect(area, &app);
+            assert_eq!((rect.right() - 1 - name.chars().count() as u16, rect.y), (x, y), "{width} {name}");
         }
     }
 

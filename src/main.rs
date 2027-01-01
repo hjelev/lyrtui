@@ -194,15 +194,11 @@ where
         app.focus_sidebar = false;
     }
     // Compute Now Playing panel height: art column is 18 cols; height = ceil(18 * fw / fh) + 2 borders.
-    // art_col_w is the actual cell width the square image fills (inner_h * fh / fw).
     let base_status_height;
     {
         let fs = picker.font_size();
         let art_rows = (18u16 * fs.width).div_ceil(fs.height);
-        let inner_h = art_rows.saturating_sub(2);
-        let art_col_w = (inner_h as u32 * fs.height as u32 / fs.width as u32) as u16;
         app.status_height = art_rows;
-        app.art_col_w = art_col_w.max(4);
         app.font_size = (fs.width, fs.height);
         base_status_height = art_rows;
     }
