@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Nix flake: run with `nix run github:hjelev/lyrtui`, or use `nix build` and `nix develop` in a checkout. Based on a contribution by @bertbesser (#10).
+- `.deb` packages for amd64 and arm64 on the releases page (Debian 12+, Ubuntu 22.04+).
 
 ## [0.3.2] - 2027-01-01
 

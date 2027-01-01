@@ -42,8 +42,16 @@ See the [usage guide](docs/usage.md) for the details.
 # Homebrew
 brew install hjelev/tap/lyrtui
 
-# Cargo
+# Cargo: compile it, or download the prebuilt binary
 cargo install lyrtui
+cargo binstall lyrtui
+
+# Arch Linux (AUR, community maintained)
+yay -S lyrtui-bin
+
+# Debian 12+, Ubuntu 22.04+, 64-bit Raspberry Pi OS
+curl -LO "https://github.com/hjelev/lyrtui/releases/latest/download/lyrtui-$(dpkg --print-architecture).deb"
+sudo apt install ./lyrtui-*.deb
 
 # Nix (flake): run without installing
 nix run github:hjelev/lyrtui

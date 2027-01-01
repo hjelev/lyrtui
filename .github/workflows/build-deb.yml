@@ -1,0 +1,43 @@
+# Called by release.yml (see global-artifacts-jobs in dist-workspace.toml).
+# Repackages the Linux tarballs as .deb files; the "artifacts-" prefix makes
+# the release job attach them to the GitHub Release.
+name: Build .deb packages
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-22.04
+    # The tarballs are only built when publishing.
+    if: ${{ github.event_name != 'pull_request' }}
+    env:
+      VERSION: ${{ fromJson(inputs.plan).releases[0].app_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: artifacts-build-local-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          packaging/build-deb.sh dist/lyrtui-x86_64-unknown-linux-gnu.tar.xz "$VERSION" amd64 deb
+          packaging/build-deb.sh dist/lyrtui-aarch64-unknown-linux-gnu.tar.xz "$VERSION" arm64 deb
+      - name: Check that the package installs and runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./deb/lyrtui-amd64.deb
+          lyrtui --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: artifacts-build-deb
+          path: deb/*.deb

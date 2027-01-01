@@ -20,6 +20,10 @@ nix develop    # shell with the Rust toolchain and OpenSSL
 
 The package version comes from `Cargo.toml`, so a release needs no change to `flake.nix`. `nix flake update` moves to a newer nixpkgs.
 
+### Debian packages
+
+`packaging/build-deb.sh` repackages a released Linux tarball as a `.deb`. The release workflow runs it through `.github/workflows/build-deb.yml`, which is listed in `dist-workspace.toml`; run `dist generate` after changing that file.
+
 ## Common commands
 
 ```sh
