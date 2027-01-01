@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The *Remove from Queue* dialog could remove a different song if the queue changed while it was open; it now follows its song, and closes if the song is gone
 - Muting all players while some were already muted swapped them around instead of muting everyone. Unmuting a player that was muted from another app now restores its level instead of jumping to 50%
 - Search never found playlists
+- `a` and "Add folder" in Radios and Apps put menu entries in the queue as if they were streams
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

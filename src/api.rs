@@ -190,18 +190,19 @@ pub enum PlaySource {
 
 impl RadioItem {
     /// The queueable source of this item: its URL when present, else its XMLBrowser id for
-    /// URL-less audio leaves. `None` for folders and other non-audio entries.
+    /// URL-less audio leaves. `None` for folders and other non-audio entries, whose URL (if any)
+    /// is a menu address rather than a stream.
     pub fn play_source(&self) -> Option<PlaySource> {
+        if !self.is_playable() {
+            return None;
+        }
         if let Some(url) = &self.url {
             return Some(PlaySource::Url(url.clone()));
         }
-        if self.plays_by_id() {
-            return Some(PlaySource::Item {
-                cmd: self.cmd.clone()?,
-                id: self.item_id.clone()?,
-            });
-        }
-        None
+        Some(PlaySource::Item {
+            cmd: self.cmd.clone()?,
+            id: self.item_id.clone()?,
+        })
     }
 
     /// An item is playable when it carries a stream URL and is identified as audio content.

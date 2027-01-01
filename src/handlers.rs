@@ -3248,6 +3248,7 @@ async fn handle_add_to_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::
     };
     let queue_was_empty = app.queue.is_empty();
     let Some(target) = current_queue_target(app) else {
+        app.status_message = Some("This item can't be added to the queue".to_string());
         return;
     };
 
@@ -3304,6 +3305,7 @@ async fn handle_replace_queue(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc:
         return;
     };
     let Some(target) = current_queue_target(app) else {
+        app.status_message = Some("This item can't be added to the queue".to_string());
         return;
     };
 
@@ -4042,6 +4044,39 @@ mod tests {
         let (_, _, tracks, playlists) = client.search_library("jazz").await.unwrap();
         assert_eq!(tracks.len(), 1);
         assert_eq!(playlists.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Evening Jazz"]);
+    }
+
+    fn browse_item(v: serde_json::Value) -> crate::api::RadioItem {
+        let text = |k: &str| v[k].as_str().map(String::from);
+        crate::api::RadioItem {
+            name: text("name").unwrap(),
+            item_type: text("type").unwrap(),
+            url: text("url"),
+            cmd: Some("app".into()),
+            item_id: text("id"),
+            artwork_url: None,
+            has_items: v["hasitems"] == 1,
+            is_audio: v["isaudio"] == 1,
+        }
+    }
+
+    // Regression: a menu entry's browse address was taken for a stream and put in the queue, one by
+    // one with `a` and all at once with "Add folder".
+    #[tokio::test]
+    async fn menu_links_are_not_queued() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.queue = queue_of(&[1]);
+        x.app.main_view = MainView::Radio;
+        x.app.radio_items = vec![
+            browse_item(json!({"name": "Jazz", "type": "link", "url": "http://menu", "hasitems": 1})),
+            browse_item(json!({"name": "FM", "type": "audio", "url": "http://fm", "isaudio": 1})),
+        ];
+        handle_add_to_queue(&mut x.app, &x.client, &x.tx).await;
+        handle_add_parent_to_queue(&mut x.app, &x.client, &x.tx).await;
+        let calls = x.lms.wait_for_calls(1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(x.lms.calls(), calls);
+        assert!(calls[0].to_string().contains("http://fm"), "{calls:?}");
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {
