@@ -762,10 +762,16 @@ async fn handle_msg(
             app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Library(LibraryView::NewMusic)));
         }
-        AppMsg::RadioItemsLoaded(items) => {
-            if app.radio_nav_stack.is_empty() {
-                app.radio_services = items.clone();
+        // Also sent on every reconnect, so it may only touch the list on screen at the top level.
+        AppMsg::RadioServicesLoaded(items) => {
+            app.radio_services = items.clone();
+            if app.at_browse_root(&MainView::Radio) {
+                app.radio_items = items;
+                app.is_loading = false;
+                filter::reapply_if_active(app, &MainView::Radio);
             }
+        }
+        AppMsg::RadioItemsLoaded(items) => {
             app.radio_items = items;
             if matches!(app.main_view, MainView::Radio) {
                 app.main_selected = 0;
@@ -773,10 +779,16 @@ async fn handle_msg(
             app.is_loading = false;
             filter::reapply_after_load(app, |v| matches!(v, MainView::Radio));
         }
-        AppMsg::AppItemsLoaded(items) => {
-            if app.app_nav_stack.is_empty() {
-                app.app_services = items.clone();
+        // Also sent on every reconnect, so it may only touch the list on screen at the top level.
+        AppMsg::AppServicesLoaded(items) => {
+            app.app_services = items.clone();
+            if app.at_browse_root(&MainView::Apps) {
+                app.app_items = items;
+                app.is_loading = false;
+                filter::reapply_if_active(app, &MainView::Apps);
             }
+        }
+        AppMsg::AppItemsLoaded(items) => {
             app.app_items = items;
             if matches!(app.main_view, MainView::Apps) {
                 app.main_selected = 0;

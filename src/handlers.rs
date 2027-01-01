@@ -3776,6 +3776,41 @@ mod tests {
         assert_eq!(names(&x.app.app_items), ["Home", "New Search"]);
     }
 
+    // Regression: any reply arriving with an empty nav stack counted as the top-level list. A
+    // reconnect replaced the open submenu, and a search result's contents became the "services" that
+    // later searches ran against.
+    #[tokio::test]
+    async fn top_level_lists_and_submenus_stay_apart() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Radio;
+        for reply in [
+            AppMsg::RadioServicesLoaded(vec![folder("TuneIn"), folder("Local")]),
+            AppMsg::AppServicesLoaded(vec![folder("Spotty")]),
+        ] {
+            crate::handle_msg(&mut x.app, reply, &x.client, &x.tx).await;
+        }
+        assert_eq!(names(&x.app.radio_items), ["TuneIn", "Local"]);
+
+        // Inside a submenu, a reconnect refreshes the services only.
+        select(&mut x, 0).await;
+        x.app.radio_items = vec![folder("Jazz")];
+        let reload = AppMsg::RadioServicesLoaded(vec![folder("TuneIn")]);
+        crate::handle_msg(&mut x.app, reload, &x.client, &x.tx).await;
+        assert_eq!(names(&x.app.radio_items), ["Jazz"]);
+        assert_eq!(names(&x.app.radio_services), ["TuneIn"]);
+
+        // An app opened from a search result has an empty nav stack too.
+        jump_to(&mut x.app, MainView::Search);
+        x.app.search_results = vec![SearchResultItem::AppItem(folder("Album"))];
+        select(&mut x, 0).await;
+        let tracks = AppMsg::AppItemsLoaded(vec![folder("track")]);
+        crate::handle_msg(&mut x.app, tracks, &x.client, &x.tx).await;
+        let reload = AppMsg::AppServicesLoaded(vec![folder("Spotty")]);
+        crate::handle_msg(&mut x.app, reload, &x.client, &x.tx).await;
+        assert_eq!(names(&x.app.app_items), ["track"]);
+        assert_eq!(names(&x.app.app_services), ["Spotty"]);
+    }
+
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one
     // level down, so Back showed the parent under the child's title and then lost items.
     #[tokio::test]

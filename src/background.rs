@@ -275,7 +275,7 @@ pub fn load_radio_services(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
         client,
         tx,
         |c| async move { c.get_radio_services().await },
-        AppMsg::RadioItemsLoaded,
+        AppMsg::RadioServicesLoaded,
     );
 }
 
@@ -316,7 +316,7 @@ pub fn load_app_services(client: Arc<LmsClient>, tx: mpsc::Sender<AppMsg>) {
         client,
         tx,
         |c| async move { c.get_apps().await },
-        AppMsg::AppItemsLoaded,
+        AppMsg::AppServicesLoaded,
     );
 }
 

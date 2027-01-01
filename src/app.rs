@@ -695,6 +695,13 @@ impl App {
             .cloned()
     }
 
+    /// Whether the top level of Radio or Apps is on screen. An empty nav stack alone doesn't say so:
+    /// a search result opens an item directly, with the search in `history`.
+    pub fn at_browse_root(&self, view: &MainView) -> bool {
+        let stack = if *view == MainView::Radio { &self.radio_nav_stack } else { &self.app_nav_stack };
+        self.main_view == *view && stack.is_empty() && self.history.is_empty()
+    }
+
     /// Ids of every known player, cloned. Used by the "all players" volume/power/mute actions.
     pub fn player_ids(&self) -> Vec<String> {
         self.players.iter().map(|p| p.playerid.clone()).collect()
@@ -732,7 +739,11 @@ pub enum AppMsg {
     RecentArtistsLoaded(Vec<Artist>),
     NewMusicLoaded(Vec<Album>),
     RadioItemsLoaded(Vec<RadioItem>),
+    /// The top-level radio list, as opposed to the contents of an item in it.
+    RadioServicesLoaded(Vec<RadioItem>),
     AppItemsLoaded(Vec<RadioItem>),
+    /// The top-level app list, as opposed to the contents of an item in it.
+    AppServicesLoaded(Vec<RadioItem>),
     FavItemsLoaded(Vec<RadioItem>),
     FolderItemsLoaded(Vec<FolderItem>),
     PlaylistsLoaded(Vec<Playlist>),
