@@ -12,6 +12,13 @@ pub enum ConnectionState {
     AuthFailed,
 }
 
+/// A note shown on the bottom line for a few seconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusMessage {
+    pub text: String,
+    pub is_error: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SidebarItem {
     MyMusic,
@@ -498,7 +505,7 @@ pub struct App {
     pub players_focus_global: bool,
     pub global_volume_control: bool,
 
-    pub status_message: Option<String>,
+    pub status_message: Option<StatusMessage>,
     pub status_message_gen: u64,
     pub config_modal: Option<ConfigModal>,
     pub context_menu: Option<ContextMenu>,
@@ -547,6 +554,8 @@ pub struct App {
     /// pure" rule: an interior-mutable measurement feedback (not state mutation), kept in a
     /// `Cell` so `draw` can keep taking `&App`.
     pub help_max_scroll: Cell<u16>,
+    /// Rows the focused list shows at once, measured while drawing: how far PgUp/PgDn move.
+    pub page_rows: Cell<usize>,
 
     /// Pixel dimensions of the current album art image (width, height).
     pub art_image_size: Option<(u32, u32)>,
@@ -675,6 +684,7 @@ impl App {
             accent_lightness: 65,
             help_scroll: 0,
             help_max_scroll: Cell::new(0),
+            page_rows: Cell::new(10),
             art_image_size: None,
             font_size: (8, 16),
             now_playing_handle: None,

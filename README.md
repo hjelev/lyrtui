@@ -50,7 +50,8 @@ Browse and search your music library, internet radio, and installed streaming ap
 - Select and switch between multiple players; toggle player power on/off
 - **Player sync** — click the `⇄` sync button next to any player in the Players view to open a sync modal; check/uncheck other players to join or leave a sync group; confirms or cancels with keyboard or mouse
 - **Global volume control** — toggle a persistent checkbox in the Players view to make `+`/`-` adjust all players simultaneously from any screen; a globe icon (◎) appears in the status panel when active
-- Playback controls: play/pause, next, previous, volume up/down (keyboard and clickable buttons)
+- Playback controls: play/pause, stop, next, previous, seek, volume up/down (keyboard and mouse)
+- The bottom line shows the keys that work in the current view, and any error in red
 - Toggle **shuffle** (`s`) and cycle **repeat** modes (`r`): off → one → all → repeat-all
 - Expanded now-playing panel with album art that **dynamically fills the available height** — the Now Playing bar scales to ~1/3 of the terminal height so the cover art grows when you expand your terminal (supports Kitty, Sixel, iTerm2, and halfblock protocols — auto-detected)
 - **Adaptive theme** — accent color is auto-generated from the current track's album art and applied to the progress bar and UI borders
@@ -154,18 +155,20 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 |-----|--------|
 | `j` / `↓` | Move down |
 | `k` / `↑` | Move up |
-| `PgDn` | Jump down 10 items |
-| `PgUp` | Jump up 10 items |
+| `PgDn` / `PgUp` | Move down / up by a page |
 | `Home` | Jump to top of list |
 | `End` | Jump to bottom of list |
 | `Enter` / `l` | Select / navigate; opens action menu on playable items |
-| `Esc` / `h` / `←` | Back / focus sidebar |
+| `Esc` / `h` | Back |
+| `←` / `→` | Focus sidebar / list (in Players view: volume down / up) |
 | `Space` | Play / pause |
+| `S` | Stop |
 | `n` | Next track |
 | `p` | Previous track |
+| `,` / `.` | Seek 10 seconds back / forward (not in live streams) |
 | `+` / `=` | Volume up |
 | `-` | Volume down |
-| `s` | Toggle shuffle |
+| `s` | Toggle shuffle (in Players view: open the sync modal) |
 | `r` | Cycle repeat mode (off → one → all → repeat-all) |
 | `a` | Add selected item to queue |
 | `d` / `Del` | Remove selected item from queue |
@@ -176,8 +179,9 @@ The action menu can be navigated with `↑`/`↓` (or `j`/`k`), confirmed with `
 | `t` | Toggle player power (in Players view) |
 | `1`–`8` | Jump directly to sidebar section by number |
 | `Space` | Toggle sync checkbox (in sync modal) |
-| `Tab` | Switch focus between player list and buttons (in sync modal) |
+| `Tab` | Switch between sidebar and list; next scope while typing a search; player list / buttons in the sync modal |
 | `c` | Open server configuration |
+| `?` | Open the help screen |
 | `` ` `` | Toggle Big Art Mode (`Esc` also leaves it, `1`–`8` leaves it and opens that section) |
 | `Esc` `Esc` | Double-press to open the "Close lyrtui?" dialog |
 | `q` | Quit |

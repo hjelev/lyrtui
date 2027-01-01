@@ -158,6 +158,8 @@ pub enum Action {
     ClearQueue,
     DeleteQueueItem,
     Stop,
+    SeekBack,
+    SeekForward,
     ToggleShuffle,
     ToggleRepeat,
     ToggleFullArtMode,
@@ -170,6 +172,7 @@ pub enum Action {
     ScopeNext,
     NavToSidebar(usize),
     OpenLocalFilter,
+    OpenHelp,
     None,
 }
 
@@ -192,6 +195,9 @@ pub fn key_to_action(key: KeyEvent) -> Action {
         (KeyCode::Left, _) => Action::FocusSidebar,
         (KeyCode::Right, _) => Action::FocusMain,
         (KeyCode::Char(' '), _) => Action::PlayPause,
+        (KeyCode::Char('S'), _) => Action::Stop,
+        (KeyCode::Char(','), _) => Action::SeekBack,
+        (KeyCode::Char('.'), _) => Action::SeekForward,
         (KeyCode::Char('n'), _) => Action::Next,
         (KeyCode::Char('p'), _) => Action::Prev,
         (KeyCode::Char('+'), _) | (KeyCode::Char('='), _) => Action::VolumeUp,
@@ -213,6 +219,7 @@ pub fn key_to_action(key: KeyEvent) -> Action {
         (KeyCode::Char('['), _) => Action::ScopePrev,
         (KeyCode::Char(']'), _) => Action::ScopeNext,
         (KeyCode::Char('/'), _) => Action::OpenLocalFilter,
+        (KeyCode::Char('?'), _) => Action::OpenHelp,
         (KeyCode::Char(c @ '1'..='8'), _) => Action::NavToSidebar(c as usize - '1' as usize),
         _ => Action::None,
     }
@@ -258,6 +265,16 @@ mod tests {
         let up = scroll(MouseEventKind::ScrollUp);
         let mut queue = vec![up.clone()].into_iter();
         assert_eq!(drain_scroll(down, || Ok(queue.next())).unwrap(), Some(up));
+    }
+
+    #[test]
+    fn shift_s_stops_and_s_shuffles() {
+        let key = |c, m| key_to_action(KeyEvent::new(KeyCode::Char(c), m));
+        assert!(matches!(key('S', KeyModifiers::SHIFT), Action::Stop));
+        assert!(matches!(key('s', KeyModifiers::NONE), Action::ToggleShuffle));
+        assert!(matches!(key(',', KeyModifiers::NONE), Action::SeekBack));
+        assert!(matches!(key('.', KeyModifiers::NONE), Action::SeekForward));
+        assert!(matches!(key('?', KeyModifiers::SHIFT), Action::OpenHelp));
     }
 
     #[test]

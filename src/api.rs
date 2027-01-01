@@ -605,6 +605,13 @@ impl LmsClient {
             .await
     }
 
+    /// Seek relative to the current position. Stops at the start of the track; past its end the
+    /// server skips to the next one.
+    pub async fn seek_by(&self, player_id: &str, delta: i32) -> Result<()> {
+        self.control(player_id, &[json!("time"), json!(format!("{delta:+}"))])
+            .await
+    }
+
     pub async fn set_volume(&self, player_id: &str, volume: u8) -> Result<()> {
         self.control(player_id, &[json!("mixer"), json!("volume"), json!(volume)])
             .await

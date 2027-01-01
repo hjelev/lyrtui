@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `,` and `.` seek 10 seconds back and forward, `S` stops playback and `?` opens the help screen
+
+### Changed
+- The bottom line lists the keys that work in the current view and always fits the terminal
+- `PgUp` / `PgDn` move by what is on screen instead of always 10 items
+- Radio streams show the time played and `LIVE` instead of `/ 0:00`, without bare labels for a missing artist or album
+
+### Fixed
+- The second line of the selected row was almost invisible
+- Errors were shown in green like successes, and not at all in Big Art Mode
+- Playback, seek, volume, power and sync commands that failed gave no sign of it
+- The help screen was cut off on most terminals and missed several keys
+- The sync dialog opened empty when there is only one player
+
 ## [0.3.1] - 2027-01-01
 
 ### Added

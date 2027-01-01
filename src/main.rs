@@ -290,6 +290,7 @@ where
     // Background: debounced volume sync — coalesces rapid +/- keypresses into one API call
     {
         let c = client.clone();
+        let tx = tx.clone();
         tokio::spawn(async move {
             use std::collections::HashMap;
             let debounce = Duration::from_millis(200);
@@ -307,8 +308,9 @@ where
                     },
                     _ = tokio::time::sleep_until(deadline) => {
                         for (pid, vol) in pending.drain() {
-                            let c2 = c.clone();
-                            tokio::spawn(async move { let _ = c2.set_volume(&pid, vol).await; });
+                            handlers::spawn_fire(&c, &tx, move |c| async move {
+                                c.set_volume(&pid, vol).await
+                            });
                         }
                         deadline = far();
                     }
@@ -490,7 +492,7 @@ where
                 if app.config_modal.is_some() {
                     handlers::handle_config_key(&mut app, key, &mut cfg, &client, &tx);
                 } else if app.sync_modal.is_some() {
-                    handlers::handle_sync_modal_key(&mut app, key, &client).await;
+                    handlers::handle_sync_modal_key(&mut app, key, &client, &tx).await;
                 } else if app.confirm_quit {
                     handlers::handle_confirm_quit_key(&mut app, key).await;
                     if app.should_quit {
@@ -517,7 +519,7 @@ where
                     && matches!(key.code, crossterm::event::KeyCode::Char('s'))
                 {
                     let idx = app.main_selected;
-                    handlers::open_sync_modal(&mut app, idx);
+                    handlers::open_sync_modal(&mut app, &tx, idx);
                 } else {
                     if key.code == crossterm::event::KeyCode::Esc {
                         let double = app
@@ -661,7 +663,7 @@ async fn handle_msg(
         AppMsg::Connected => {
             let was_connected = app.connection == ConnectionState::Connected;
             app.connection = ConnectionState::Connected;
-            if app.status_message.as_deref() == Some("Reconnecting...") {
+            if app.status_message.as_ref().is_some_and(|s| s.text == "Reconnecting...") {
                 app.status_message = None;
             }
             if !was_connected {
@@ -802,7 +804,7 @@ async fn handle_msg(
         AppMsg::PlayerSyncGroupsLoaded(groups) => {
             app.player_sync_groups = groups;
         }
-        AppMsg::StatusMsg(msg) => background::set_timed_status(app, msg, tx),
+        AppMsg::StatusMsg(msg) => background::set_timed_status(app, msg, false, tx),
         AppMsg::ClearStatusMsg(seq) => {
             if app.status_message_gen == seq {
                 app.status_message = None;
@@ -810,7 +812,7 @@ async fn handle_msg(
         }
         AppMsg::SearchResultsLoaded(results) => { app.search_results = results; }
         AppMsg::AppSearchResultsLoaded(items) => { app.app_search_results = items; }
-        AppMsg::Error(e) => background::set_timed_status(app, e, tx),
+        AppMsg::Error(e) => background::set_timed_status(app, e, true, tx),
         AppMsg::DiscoveredServers(servers) => {
             if let Some(modal) = app.config_modal.as_mut() {
                 modal.is_scanning = false;

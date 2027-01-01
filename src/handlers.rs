@@ -9,7 +9,7 @@ use ratatui::widgets::ListState;
 use crate::api::{FolderItemType, LmsClient, PlaySource, Track};
 use crate::app::{
     App, AppMsg, AppSearchNav, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView, ListKind,
-    MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, SyncModal,
+    MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, StatusMessage, SyncModal,
 };
 use crate::discovery;
 use crate::events::Action;
@@ -52,9 +52,9 @@ fn is_double_click(last: &Option<(Instant, u16)>, row: u16) -> bool {
     last.is_some_and(|(t, r)| r == row && t.elapsed().as_millis() < 500)
 }
 
-/// Show a status message for a few seconds.
+/// Say for a few seconds why an action can't be done.
 fn notify(app: &mut App, tx: &mpsc::Sender<AppMsg>, msg: &str) {
-    background::set_timed_status(app, msg.to_string(), tx);
+    background::set_timed_status(app, msg.to_string(), true, tx);
 }
 
 /// The status message for a request the server refused or didn't answer.
@@ -74,23 +74,26 @@ where
     let t = tx.clone();
     tokio::spawn(async move {
         let msg = match op(c).await {
-            Ok(()) => ok_msg,
-            Err(e) => failure_msg(&e),
+            Ok(()) => AppMsg::StatusMsg(ok_msg),
+            Err(e) => AppMsg::Error(failure_msg(&e)),
         };
-        let _ = t.send(AppMsg::StatusMsg(msg)).await;
+        let _ = t.send(msg).await;
     });
 }
 
-/// Spawn a fire-and-forget `op` on the client, discarding its result. The `spawn_status`
-/// sibling for actions that don't surface a status message (e.g. play/sync commands).
-fn spawn_fire<F, Fut>(client: &Arc<LmsClient>, op: F)
+/// Spawn `op` and report it only if it fails. The `spawn_status` sibling for actions whose
+/// success shows by itself (e.g. play/seek/volume commands).
+pub fn spawn_fire<F, Fut>(client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, op: F)
 where
     F: FnOnce(Arc<LmsClient>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let c = client.clone();
+    let t = tx.clone();
     tokio::spawn(async move {
-        let _ = op(c).await;
+        if let Err(e) = op(c).await {
+            let _ = t.send(AppMsg::Error(failure_msg(&e))).await;
+        }
     });
 }
 
@@ -111,7 +114,7 @@ fn spawn_add_to_favorites(
                 .await;
         } else {
             let _ = t
-                .send(AppMsg::StatusMsg("Could not add to favourites".to_string()))
+                .send(AppMsg::Error("Could not add to favourites".to_string()))
                 .await;
         }
     });
@@ -120,7 +123,13 @@ fn spawn_add_to_favorites(
 /// Seeks the current track to the position corresponding to a left-click at
 /// column `col` within the progress-bar fill rect `bar`. Updates the elapsed
 /// time optimistically so the bar moves immediately, then fires the seek.
-fn seek_to_click(app: &mut App, client: &Arc<LmsClient>, col: u16, bar: Rect) {
+fn seek_to_click(
+    app: &mut App,
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+    col: u16,
+    bar: Rect,
+) {
     let Some(pid) = app.active_pid() else {
         return;
     };
@@ -135,7 +144,28 @@ fn seek_to_click(app: &mut App, client: &Arc<LmsClient>, col: u16, bar: Rect) {
     if let Some(np) = app.now_playing.as_mut() {
         np.elapsed = secs;
     }
-    spawn_fire(client, move |c| async move { c.seek(&pid, secs).await });
+    spawn_fire(client, tx, move |c| async move { c.seek(&pid, secs).await });
+}
+
+/// Seconds the seek keys move by.
+const SEEK_STEP: i32 = 10;
+
+/// Move `delta` seconds within the current track. The server does the sum, so quick presses add up
+/// even when a position report from before the last one arrives in between.
+fn seek_by(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>, delta: i32) {
+    let Some(pid) = app.active_pid() else {
+        return;
+    };
+    let Some(np) = app.now_playing.as_mut().filter(|np| np.track_id.is_some()) else {
+        return;
+    };
+    if np.duration <= 0.0 {
+        // The server answers any seek in a stream without a length by restarting it.
+        notify(app, tx, "Can't seek in a live stream");
+        return;
+    }
+    np.elapsed = (np.elapsed + delta as f64).clamp(0.0, np.duration);
+    spawn_fire(client, tx, move |c| async move { c.seek_by(&pid, delta).await });
 }
 
 fn set_volume_from_click(
@@ -208,6 +238,7 @@ fn handle_sync_modal_mouse(
     app: &mut App,
     mouse: MouseEvent,
     client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
     terminal_area: Rect,
 ) {
     let (col, row) = (mouse.column, mouse.row);
@@ -220,7 +251,7 @@ fn handle_sync_modal_mouse(
         let (popup, player_rects, [sync_rect, cancel_rect]) =
             ui::compute_sync_modal_rects(terminal_area, n);
         if point_in(col, row, sync_rect) {
-            apply_sync(app, client);
+            apply_sync(app, client, tx);
         } else if point_in(col, row, cancel_rect) {
             app.sync_modal = None;
         } else if let Some(modal) = app.sync_modal.as_mut() {
@@ -251,12 +282,8 @@ fn handle_clear_queue_mouse(
         if point_in(col, row, ok_rect) {
             app.confirm_clear_queue = false;
             if let Some(pid) = app.active_pid() {
-                let c = client.clone();
-                let t = tx.clone();
-                tokio::spawn(async move {
-                    if c.clear_queue(&pid).await.is_ok() {
-                        let _ = t.send(AppMsg::StatusMsg("Queue cleared".to_string())).await;
-                    }
+                spawn_status(client, tx, "Queue cleared".to_string(), move |c| async move {
+                    c.clear_queue(&pid).await
                 });
             }
         } else if point_in(col, row, cancel_rect) || !point_in(col, row, popup) {
@@ -439,7 +466,7 @@ async fn handle_full_art_mouse(
             }
             let prog_rect = ui::compute_full_art_progress_rect(terminal_area, app);
             if point_in(col, row, prog_rect) {
-                seek_to_click(app, client, col, prog_rect);
+                seek_to_click(app, client, tx, col, prog_rect);
                 return;
             }
             let queue_rect = ui::compute_full_art_queue_rect(terminal_area, app);
@@ -453,7 +480,7 @@ async fn handle_full_art_mouse(
                         app.main_selected = idx;
                         if let Some(pid) = app.active_pid() {
                             let pos = utils::server_pos(&app.queue, idx);
-                            spawn_fire(client, move |c| async move {
+                            spawn_fire(client, tx, move |c| async move {
                                 c.play_track_index(&pid, pos).await
                             });
                         }
@@ -512,7 +539,7 @@ pub async fn handle_mouse_event(
 
     // Modal/menu overlays each intercept all mouse events while open.
     if app.sync_modal.is_some() {
-        handle_sync_modal_mouse(app, mouse, client, terminal_area);
+        handle_sync_modal_mouse(app, mouse, client, tx, terminal_area);
         return;
     }
     if app.confirm_clear_queue {
@@ -582,7 +609,7 @@ pub async fn handle_mouse_event(
             } else if let Some(bar) = Some(ui::compute_statusbar_progress_rect(terminal_area, app))
             .filter(|b| point_in(col, row, *b))
             {
-                seek_to_click(app, client, col, bar);
+                seek_to_click(app, client, tx, col, bar);
             } else {
                 let art_rect = ui::compute_statusbar_art_rect(terminal_area, app);
                 if point_in(col, row, art_rect) && app.now_playing.is_some() {
@@ -672,7 +699,7 @@ pub async fn handle_mouse_event(
                         // Global row
                         if col >= pwr_start_x && col < pwr_end_x {
                             // Global power button: toggle all players on/off
-                            toggle_all_players_power(app, client);
+                            toggle_all_players_power(app, client, tx);
                         } else if col > pwr_end_x && col < pwr_end_x + 4 {
                             // Checkbox "[x]"/"[ ]": toggle global volume control
                             app.players_focus_global = true;
@@ -699,12 +726,12 @@ pub async fn handle_mouse_event(
                             if let Some(p) = app.players.get(player_i) {
                                 let pid = p.playerid.clone();
                                 let turn_on = p.power == 0;
-                                spawn_fire(client, move |c| async move {
+                                spawn_fire(client, tx, move |c| async move {
                                     c.set_power(&pid, turn_on).await
                                 });
                             }
                         } else if col >= sync_btn_x && col < sync_btn_end {
-                            open_sync_modal(app, player_i);
+                            open_sync_modal(app, tx, player_i);
                         } else if col >= sync_btn_end && col < sync_btn_end + player_bar_w as u16 {
                             // Volume bar click: set this player's volume
                             if let Some(p) = app.players.get(player_i) {
@@ -836,10 +863,14 @@ pub async fn handle_context_menu_key(
     }
 }
 
-pub fn open_sync_modal(app: &mut App, player_index: usize) {
+pub fn open_sync_modal(app: &mut App, tx: &mpsc::Sender<AppMsg>, player_index: usize) {
     let Some(player) = app.players.get(player_index) else {
         return;
     };
+    if app.players.len() < 2 {
+        notify(app, tx, "There is no other player to sync with");
+        return;
+    }
     let pid = player.playerid.clone();
     let player_name = player.name.clone();
     let synced_ids = app
@@ -873,7 +904,7 @@ pub fn open_sync_modal(app: &mut App, player_index: usize) {
     });
 }
 
-fn apply_sync(app: &mut App, client: &Arc<LmsClient>) {
+fn apply_sync(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     let Some(modal) = app.sync_modal.take() else {
         return;
     };
@@ -900,19 +931,25 @@ fn apply_sync(app: &mut App, client: &Arc<LmsClient>) {
     // One task, in order: each call changes group membership the next one depends on. A failed
     // call doesn't stop the rest.
     let player_id = modal.player_id;
-    spawn_fire(client, move |c| async move {
+    spawn_fire(client, tx, move |c| async move {
+        let mut outcome = Ok(());
         for pid in &leaving {
-            let _ = c.unsync(pid).await;
+            outcome = outcome.and(c.unsync(pid).await);
         }
         // Every checked player joins player_id's group, so it keeps playing its own queue.
         for pid in &now_checked {
-            let _ = c.sync_with(&player_id, pid).await;
+            outcome = outcome.and(c.sync_with(&player_id, pid).await);
         }
-        Ok(())
+        outcome
     });
 }
 
-pub async fn handle_sync_modal_key(app: &mut App, key: KeyEvent, client: &Arc<LmsClient>) {
+pub async fn handle_sync_modal_key(
+    app: &mut App,
+    key: KeyEvent,
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+) {
     let Some(modal) = app.sync_modal.as_mut() else {
         return;
     };
@@ -965,7 +1002,7 @@ pub async fn handle_sync_modal_key(app: &mut App, key: KeyEvent, client: &Arc<Lm
         KeyCode::Enter => {
             if modal.focus_buttons {
                 if modal.selected_button == 0 {
-                    apply_sync(app, client);
+                    apply_sync(app, client, tx);
                 } else {
                     app.sync_modal = None;
                 }
@@ -1415,15 +1452,16 @@ fn toggle_mute_all(app: &mut App, vol_sync_tx: &mpsc::Sender<(String, u8)>) {
 }
 
 /// Power every player on if any is currently off, otherwise power all off.
-fn toggle_all_players_power(app: &App, client: &Arc<LmsClient>) {
+fn toggle_all_players_power(app: &App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     let all_on = !app.players.is_empty() && app.players.iter().all(|p| p.power > 0);
     let turn_on = !all_on;
     let pids = app.player_ids();
-    let c = client.clone();
-    tokio::spawn(async move {
+    spawn_fire(client, tx, move |c| async move {
+        let mut outcome = Ok(());
         for pid in pids {
-            let _ = c.set_power(&pid, turn_on).await;
+            outcome = outcome.and(c.set_power(&pid, turn_on).await);
         }
+        outcome
     });
 }
 
@@ -1688,6 +1726,11 @@ fn in_players_view(app: &App) -> bool {
     matches!(app.main_view, MainView::Players) && !app.full_art_mode
 }
 
+/// How far PgUp/PgDn move: a screenful, less one row to keep your place by.
+fn page_step(app: &App) -> usize {
+    app.page_rows.get().saturating_sub(1).max(1)
+}
+
 /// Returns true if the app should quit.
 pub async fn handle_action(
     app: &mut App,
@@ -1703,7 +1746,7 @@ pub async fn handle_action(
                 exit_full_art(app);
                 return false;
             }
-            Action::NavToSidebar(_) => exit_full_art(app),
+            Action::NavToSidebar(_) | Action::OpenHelp => exit_full_art(app),
             Action::FocusSidebar
             | Action::FocusMain
             | Action::ToggleFocus
@@ -1760,21 +1803,24 @@ pub async fn handle_action(
 
         Action::PageUp => {
             if !app.focus_sidebar {
+                let page = page_step(app);
                 if let MainView::Help = &app.main_view {
-                    app.help_scroll = app.help_scroll.saturating_sub(10);
+                    app.help_scroll = app.help_scroll.saturating_sub(page as u16);
                 } else {
-                    app.main_selected = app.main_selected.saturating_sub(10);
+                    app.main_selected = app.main_selected.saturating_sub(page);
                 }
             }
         }
 
         Action::PageDown => {
             if !app.focus_sidebar {
+                let page = page_step(app);
                 if let MainView::Help = &app.main_view {
-                    app.help_scroll = app.help_scroll.saturating_add(10).min(app.help_max_scroll.get());
+                    app.help_scroll =
+                        app.help_scroll.saturating_add(page as u16).min(app.help_max_scroll.get());
                 } else {
                     let max = utils::main_list_len(app).saturating_sub(1);
-                    app.main_selected = (app.main_selected + 10).min(max);
+                    app.main_selected = (app.main_selected + page).min(max);
                 }
             }
         }
@@ -1803,7 +1849,7 @@ pub async fn handle_action(
             if app.full_art_mode {
                 if let Some(pid) = app.active_pid() {
                     let pos = utils::server_pos(&app.queue, app.main_selected);
-                    spawn_fire(client, move |c| async move {
+                    spawn_fire(client, tx, move |c| async move {
                         c.play_track_index(&pid, pos).await
                     });
                 }
@@ -1821,33 +1867,32 @@ pub async fn handle_action(
 
         Action::PlayPause => {
             if let Some(pid) = app.active_pid() {
-                let c = client.clone();
                 let playing = app.is_playing();
-                tokio::spawn(async move {
-                    let _ = if playing {
-                        c.pause(&pid).await
-                    } else {
-                        c.play(&pid).await
-                    };
+                spawn_fire(client, tx, move |c| async move {
+                    if playing { c.pause(&pid).await } else { c.play(&pid).await }
                 });
             }
         }
 
         Action::Next => {
             if let Some(pid) = app.active_pid() {
-                spawn_fire(client, move |c| async move { c.next(&pid).await });
+                spawn_fire(client, tx, move |c| async move { c.next(&pid).await });
             }
         }
 
         Action::Stop => {
             if let Some(pid) = app.active_pid() {
-                spawn_fire(client, move |c| async move { c.stop(&pid).await });
+                spawn_fire(client, tx, move |c| async move { c.stop(&pid).await });
             }
         }
 
+        Action::SeekBack => seek_by(app, client, tx, -SEEK_STEP),
+
+        Action::SeekForward => seek_by(app, client, tx, SEEK_STEP),
+
         Action::Prev => {
             if let Some(pid) = app.active_pid() {
-                spawn_fire(client, move |c| async move { c.prev(&pid).await });
+                spawn_fire(client, tx, move |c| async move { c.prev(&pid).await });
             }
         }
 
@@ -1873,12 +1918,13 @@ pub async fn handle_action(
         Action::TogglePower => {
             if let MainView::Players = &app.main_view {
                 if app.players_focus_global {
-                    toggle_all_players_power(app, client);
+                    toggle_all_players_power(app, client, tx);
                 } else if let Some(player) = app.players.get(app.main_selected) {
                     let pid = player.playerid.clone();
                     let turn_on = player.power == 0;
                     spawn_fire(
                         client,
+                        tx,
                         move |c| async move { c.set_power(&pid, turn_on).await },
                     );
                 }
@@ -1901,7 +1947,7 @@ pub async fn handle_action(
         Action::ToggleShuffle => {
             if let (Some(pid), Some(np)) = (app.active_pid(), app.now_playing.as_ref()) {
                 let new_val = if np.shuffle > 0 { 0u8 } else { 1 };
-                spawn_fire(client, move |c| async move {
+                spawn_fire(client, tx, move |c| async move {
                     c.set_shuffle(&pid, new_val).await
                 });
             }
@@ -1917,6 +1963,7 @@ pub async fn handle_action(
                 };
                 spawn_fire(
                     client,
+                    tx,
                     move |c| async move { c.set_repeat(&pid, new_val).await },
                 );
             }
@@ -1956,6 +2003,13 @@ pub async fn handle_action(
         Action::NavToSidebar(idx) => {
             if idx < app.sidebar_items.len() {
                 app.sidebar_selected = idx;
+                activate_sidebar_item(app, client, tx).await;
+            }
+        }
+
+        Action::OpenHelp => {
+            if let Some(i) = app.sidebar_items.iter().position(|s| matches!(s, SidebarItem::Help)) {
+                app.sidebar_selected = i;
                 activate_sidebar_item(app, client, tx).await;
             }
         }
@@ -2162,7 +2216,10 @@ fn apply_config_save(app: &mut App, cfg: &mut config::Config, client: &Arc<LmsCl
                         app.players = vec![];
                         app.active_player = None;
                         app.now_playing = None;
-                        app.status_message = Some("Reconnecting...".to_string());
+                        app.status_message = Some(StatusMessage {
+                            text: "Reconnecting...".to_string(),
+                            is_error: false,
+                        });
                     }
                 }
                 Err(e) => set_modal_error(app, &format!("Save error: {e}")),
@@ -2546,18 +2603,14 @@ fn select_random_mix(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<A
         return;
     };
     let Some(pid) = app.active_pid() else {
-        background::set_timed_status(app, "No active player".to_string(), tx);
+        notify(app, tx, "No active player");
         return;
     };
     match entry {
         RandomMixEntry::Start(_) | RandomMixEntry::Stop
             if app.random_mix_available == Some(false) =>
         {
-            background::set_timed_status(
-                app,
-                "Random Mix plugin is not enabled on the server".to_string(),
-                tx,
-            );
+            notify(app, tx, "Random Mix plugin is not enabled on the server");
         }
         RandomMixEntry::Start(kind) => {
             app.random_mix_active = Some(kind);
@@ -2570,11 +2623,7 @@ fn select_random_mix(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<A
         RandomMixEntry::DontStopTheMusic => {
             if app.dstm_providers.is_empty() {
                 background::load_dstm_providers(pid, client.clone(), tx.clone());
-                background::set_timed_status(
-                    app,
-                    "Don't Stop The Music is not available on the server".to_string(),
-                    tx,
-                );
+                notify(app, tx, "Don't Stop The Music is not available on the server");
                 return;
             }
             go_to(app, MainView::DontStopTheMusic);
@@ -2589,7 +2638,7 @@ fn select_dstm_provider(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
         return;
     };
     let Some(pid) = app.active_pid() else {
-        background::set_timed_status(app, "No active player".to_string(), tx);
+        notify(app, tx, "No active player");
         return;
     };
     // Optimistic: move the marker now; the reload after the server call confirms it.
@@ -2627,7 +2676,7 @@ fn select_folder_item(
             FolderItemType::Track => {
                 if let Some(pid) = app.active_pid() {
                     let track_id = item.id.to_string();
-                    spawn_fire(client, move |c| async move {
+                    spawn_fire(client, tx, move |c| async move {
                         c.play_track(&pid, &track_id).await
                     });
                 }
@@ -2668,7 +2717,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
         SearchResultItem::Track(t) => {
             if let Some(pid) = app.active_pid() {
                 let track_id = utils::extract_id(t.id.as_ref());
-                spawn_fire(client, move |c| async move {
+                spawn_fire(client, tx, move |c| async move {
                     c.play_track(&pid, &track_id).await
                 });
             }
@@ -2676,7 +2725,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
         SearchResultItem::Playlist(pl) => {
             if let Some(pid) = app.active_pid() {
                 let playlist_id = utils::json_id_to_string(&pl.id);
-                spawn_fire(client, move |c| async move {
+                spawn_fire(client, tx, move |c| async move {
                     c.play_playlist(&pid, &playlist_id).await
                 });
             }
@@ -2684,7 +2733,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
         SearchResultItem::AppItem(item) => {
             if item.is_playable() && !item.is_navigable() {
                 if let Some(pid) = app.active_pid() {
-                    play_browse_item(client, pid, item);
+                    play_browse_item(client, tx, pid, item);
                 }
             } else if let Some(cmd) = item.cmd {
                 let item_id = item.item_id.clone();
@@ -2710,7 +2759,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
             } else if item.is_playable()
                 && let Some(pid) = app.active_pid()
             {
-                play_browse_item(client, pid, item);
+                play_browse_item(client, tx, pid, item);
             }
         }
     }
@@ -2767,19 +2816,18 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         MainView::Library(LibraryView::Tracks { album_id }) => {
             if let Some(pid) = app.active_pid() {
                 let idx = app.main_selected;
-                let c = client.clone();
                 match album_id {
                     Some(aid) => {
                         let pos = utils::server_pos(&app.tracks, idx);
-                        spawn_fire(client, move |c| async move {
+                        spawn_fire(client, tx, move |c| async move {
                             c.play_album_from(&pid, &aid, pos).await
                         });
                     }
                     None => {
                         if let Some(track) = app.tracks.get(idx) {
                             let track_id = utils::extract_id(track.id.as_ref());
-                            tokio::spawn(async move {
-                                let _ = c.play_track(&pid, &track_id).await;
+                            spawn_fire(client, tx, move |c| async move {
+                                c.play_track(&pid, &track_id).await
                             });
                         }
                     }
@@ -2789,7 +2837,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         MainView::Queue => {
             if let Some(pid) = app.active_pid() {
                 let pos = utils::server_pos(&app.queue, app.main_selected);
-                spawn_fire(client, move |c| async move {
+                spawn_fire(client, tx, move |c| async move {
                     c.play_track_index(&pid, pos).await
                 });
             }
@@ -2831,7 +2879,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
-                    play_browse_item(client, pid, item);
+                    play_browse_item(client, tx, pid, item);
                 }
             }
         }
@@ -2865,7 +2913,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
-                    play_browse_item(client, pid, item);
+                    play_browse_item(client, tx, pid, item);
                 }
             }
         }
@@ -2899,7 +2947,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
-                    play_browse_item(client, pid, item);
+                    play_browse_item(client, tx, pid, item);
                 }
             } else {
                 // No item selected, activate input box
@@ -2925,7 +2973,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 } else if item.is_playable()
                     && let Some(pid) = app.active_pid()
                 {
-                    play_browse_item(client, pid, item);
+                    play_browse_item(client, tx, pid, item);
                 }
             }
         }
@@ -2936,10 +2984,15 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
 
 /// Play a radio/app/favourite browse item: by stream URL when the server gave one, else by
 /// its XMLBrowser item id (podcast episodes and other URL-less audio leaves).
-fn play_browse_item(client: &Arc<LmsClient>, pid: String, item: crate::api::RadioItem) {
+fn play_browse_item(
+    client: &Arc<LmsClient>,
+    tx: &mpsc::Sender<AppMsg>,
+    pid: String,
+    item: crate::api::RadioItem,
+) {
     if let Some(src) = item.play_source() {
         let name = item.name;
-        spawn_fire(client, move |c| async move {
+        spawn_fire(client, tx, move |c| async move {
             c.playlist_source(&pid, "play", &src, &name).await
         });
     }
@@ -2977,11 +3030,11 @@ fn spawn_add_url_folder(
             }
         }
         let msg = if added > 0 || items.is_empty() {
-            format!("Added {} items from \"{}\" to queue", added, title)
+            AppMsg::StatusMsg(format!("Added {} items from \"{}\" to queue", added, title))
         } else {
-            format!("Couldn't add \"{}\" to the queue", title)
+            AppMsg::Error(format!("Couldn't add \"{}\" to the queue", title))
         };
-        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+        let _ = tx.send(msg).await;
     });
 }
 
@@ -3005,7 +3058,7 @@ fn spawn_replace_with_url_folder(
         }
         if !started {
             let msg = format!("Couldn't play \"{}\"", title);
-            let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+            let _ = tx.send(AppMsg::Error(msg)).await;
             return;
         }
         for (name, src) in rest {
@@ -3599,7 +3652,7 @@ mod tests {
             modal.checked = checked.to_vec();
             modal.focus_buttons = true;
             let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-            handle_sync_modal_key(&mut self.app, enter, &self.client).await;
+            handle_sync_modal_key(&mut self.app, enter, &self.client, &self.tx).await;
         }
     }
 
@@ -3608,7 +3661,7 @@ mod tests {
     #[tokio::test]
     async fn checked_players_join_the_player_whose_modal_is_open() {
         let mut x = ctx(&["A", "B", "C"], "A").await;
-        open_sync_modal(&mut x.app, 0);
+        open_sync_modal(&mut x.app, &x.tx, 0);
         x.apply_sync(&[true, true]).await;
         assert_eq!(
             x.lms.wait_for_calls(2).await,
@@ -3620,7 +3673,7 @@ mod tests {
     async fn players_leave_the_group_before_others_join() {
         let mut x = ctx(&["A", "B", "C"], "A").await;
         x.app.player_sync_groups.insert("A".into(), vec!["B".into()]);
-        open_sync_modal(&mut x.app, 0);
+        open_sync_modal(&mut x.app, &x.tx, 0);
         x.apply_sync(&[false, true]).await;
         assert_eq!(
             x.lms.wait_for_calls(2).await,
@@ -3632,7 +3685,7 @@ mod tests {
     async fn unchecking_everyone_dissolves_the_group() {
         let mut x = ctx(&["A", "B"], "A").await;
         x.app.player_sync_groups.insert("A".into(), vec!["B".into()]);
-        open_sync_modal(&mut x.app, 0);
+        open_sync_modal(&mut x.app, &x.tx, 0);
         x.apply_sync(&[false]).await;
         assert_eq!(
             x.lms.wait_for_calls(2).await,
@@ -3934,7 +3987,8 @@ mod tests {
         let reply = rx.recv().await.unwrap();
         receive(&mut x, reply).await;
         assert!(!x.app.is_loading());
-        assert_eq!(x.app.status_message.as_deref(), Some("Couldn't load the list"));
+        let msg = x.app.status_message.as_ref().unwrap();
+        assert!(msg.is_error && msg.text == "Couldn't load the list");
     }
 
     // Regression: these keys acted on the view behind Big Art Mode, using the queue's cursor row.
@@ -4131,7 +4185,115 @@ mod tests {
             vec![browse_item(json!({"name": "FM", "type": "audio", "url": "http://fm", "isaudio": 1}))];
         handle_replace_queue(&mut x.app, &dead, &x.tx).await;
         let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap();
-        assert!(matches!(&msg, Some(AppMsg::StatusMsg(m)) if m.starts_with("That didn't work")));
+        assert!(matches!(&msg, Some(AppMsg::Error(m)) if m.starts_with("That didn't work")));
+    }
+
+    async fn next_error(x: &mut Ctx) -> String {
+        let msg = tokio::time::timeout(Duration::from_secs(5), x._rx.recv()).await.unwrap();
+        let Some(AppMsg::Error(text)) = msg else { panic!("not an error") };
+        text
+    }
+
+    // Regression: playback commands dropped their errors, so a failed one looked like a dead key.
+    #[tokio::test]
+    async fn failed_playback_commands_say_so() {
+        for action in [Action::PlayPause, Action::Next, Action::Prev, Action::Stop, Action::SeekForward] {
+            let name = format!("{action:?}");
+            let mut x = ctx(&["A"], "A").await;
+            x.app.now_playing = Some(song(200.0));
+            x.client = Arc::new(LmsClient::new("http://127.0.0.1:9/jsonrpc.js".into(), None));
+            act(&mut x, action).await;
+            assert!(next_error(&mut x).await.starts_with("That didn't work"), "{name}");
+        }
+    }
+
+    async fn act(x: &mut Ctx, action: Action) {
+        let (vol, _vol_rx) = mpsc::channel(8);
+        handle_action(&mut x.app, action, &x.client, &x.tx, &vol).await;
+    }
+
+    fn song(duration: f64) -> crate::api::NowPlaying {
+        crate::api::NowPlaying {
+            track_id: Some("7".into()),
+            title: "Song".into(),
+            artist: String::new(),
+            album: String::new(),
+            year: None,
+            duration,
+            elapsed: 5.0,
+            volume: 40,
+            is_playing: true,
+            shuffle: 0,
+            repeat: 0,
+            artwork_url: None,
+            playlist_cur_index: Some(0),
+            playlist_tracks: Some(1),
+            playlist_timestamp: 1.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn seek_keys_move_within_the_track() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.now_playing = Some(song(200.0));
+        act(&mut x, Action::SeekForward).await;
+        assert_eq!(x.app.now_playing.as_ref().unwrap().elapsed, 15.0);
+        x.lms.wait_for_calls(1).await;
+        act(&mut x, Action::SeekBack).await;
+        act(&mut x, Action::SeekBack).await;
+        assert_eq!(x.app.now_playing.as_ref().unwrap().elapsed, 0.0);
+        let calls = x.lms.wait_for_calls(3).await;
+        let (fwd, back) = (json!(["A", ["time", "+10"]]), json!(["A", ["time", "-10"]]));
+        assert_eq!(calls, [fwd, back.clone(), back]);
+    }
+
+    // The server answers any seek in a stream without a length by restarting the stream.
+    #[tokio::test]
+    async fn seek_keys_leave_a_live_stream_alone() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.now_playing = Some(song(0.0));
+        act(&mut x, Action::SeekForward).await;
+        assert!(x.app.status_message.as_ref().unwrap().is_error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(x.lms.calls().is_empty());
+    }
+
+    // Regression: with a single player the sync dialog opened with nothing in it.
+    #[tokio::test]
+    async fn a_lone_player_has_nothing_to_sync_with() {
+        let mut x = ctx(&["A"], "A").await;
+        open_sync_modal(&mut x.app, &x.tx, 0);
+        assert!(x.app.sync_modal.is_none() && x.app.status_message.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_help_key_works_everywhere() {
+        let mut x = ctx(&["A"], "A").await;
+        enter_full_art(&mut x.app);
+        act(&mut x, Action::OpenHelp).await;
+        assert!(!x.app.full_art_mode && x.app.main_view == MainView::Help);
+        let help = &x.app.sidebar_items[x.app.sidebar_selected];
+        assert!(matches!(help, SidebarItem::Help));
+    }
+
+    // Regression: PgUp/PgDn always moved 10 rows, past unseen ones on a short terminal.
+    #[tokio::test]
+    async fn page_keys_move_by_what_is_on_screen() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Library(LibraryView::Artists);
+        x.app.focus_sidebar = false;
+        x.app.artists = (0..100).map(artist).collect();
+        for height in [24, 60] {
+            x.app.main_selected = 0;
+            let frame = render(&x.app, Rect::new(0, 0, 100, height));
+            let screen: String = frame.content.iter().map(|cell| cell.symbol()).collect();
+            let shown = (0..100).filter(|i| screen.contains(&format!("artist{i} "))).count();
+            assert!(shown > 1);
+            act(&mut x, Action::PageDown).await;
+            assert_eq!(x.app.main_selected, shown - 1, "height {height}");
+            act(&mut x, Action::PageUp).await;
+            assert_eq!(x.app.main_selected, 0);
+        }
     }
 
     fn queue_of(ids: &[i64]) -> Vec<Track> {

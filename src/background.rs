@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use crate::api::{Album, Artist, DstmProvider, LmsClient, RadioItem, RandomMixKind};
-use crate::app::{App, AppMsg, ListKind, SearchResultItem, SearchScope};
+use crate::app::{App, AppMsg, ListKind, SearchResultItem, SearchScope, StatusMessage};
 use crate::utils;
 
 /// Now-playing poll cadence: fast while playing (smooth progress bar), backed off otherwise.
@@ -481,10 +481,11 @@ pub fn load_tracks(album_id: String, client: Arc<LmsClient>, tx: ListTx) {
     );
 }
 
-pub fn set_timed_status(app: &mut App, msg: String, tx: &mpsc::Sender<AppMsg>) {
+/// Show `text` on the bottom line for a few seconds.
+pub fn set_timed_status(app: &mut App, text: String, is_error: bool, tx: &mpsc::Sender<AppMsg>) {
     app.status_message_gen += 1;
     let seq = app.status_message_gen;
-    app.status_message = Some(msg);
+    app.status_message = Some(StatusMessage { text, is_error });
     let t = tx.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -568,11 +569,11 @@ pub fn random_mix_action(
             None => client.stop_random_mix(&pid).await,
         };
         let msg = match (res, kind) {
-            (Ok(()), Some(k)) => format!("Started {}", k.label()),
-            (Ok(()), None) => "Random Mix stopped".to_string(),
-            (Err(_), _) => "Random Mix request failed".to_string(),
+            (Ok(()), Some(k)) => AppMsg::StatusMsg(format!("Started {}", k.label())),
+            (Ok(()), None) => AppMsg::StatusMsg("Random Mix stopped".to_string()),
+            (Err(_), _) => AppMsg::Error("Random Mix request failed".to_string()),
         };
-        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+        let _ = tx.send(msg).await;
         // The plugin fills the queue asynchronously; give it a moment before re-reading.
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if let Ok((avail, active)) = client.random_mix_state(&pid).await {
@@ -591,12 +592,12 @@ pub fn set_dstm_provider(
     tokio::spawn(async move {
         let msg = match client.set_dstm_provider(&pid, &provider.value).await {
             Ok(()) if provider.value == serde_json::json!(0) => {
-                "Don't Stop The Music disabled".to_string()
+                AppMsg::StatusMsg("Don't Stop The Music disabled".to_string())
             }
-            Ok(()) => format!("Don't Stop The Music: {}", provider.label),
-            Err(_) => "Could not change Don't Stop The Music".to_string(),
+            Ok(()) => AppMsg::StatusMsg(format!("Don't Stop The Music: {}", provider.label)),
+            Err(_) => AppMsg::Error("Could not change Don't Stop The Music".to_string()),
         };
-        let _ = tx.send(AppMsg::StatusMsg(msg)).await;
+        let _ = tx.send(msg).await;
         if let Ok(list) = client.dstm_providers(&pid).await {
             let _ = tx.send(AppMsg::DstmProvidersLoaded(list)).await;
         }

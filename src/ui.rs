@@ -362,12 +362,12 @@ fn cursor_styles(focused: bool) -> (Style, Style) {
     if focused {
         (
             Style::default().bg(bg).fg(fg).add_modifier(Modifier::BOLD),
-            Style::default().bg(bg).fg(Color::Rgb(160, 195, 230)),
+            Style::default().bg(bg).fg(Color::Rgb(205, 228, 250)),
         )
     } else {
         (
             Style::default().bg(bg).fg(fg),
-            Style::default().bg(bg).fg(Color::Rgb(140, 140, 160)),
+            Style::default().bg(bg).fg(Color::Rgb(165, 165, 185)),
         )
     }
 }
@@ -565,68 +565,7 @@ pub fn draw(
         draw_main(f, app, panes[1], main_state, thumbnails, &base);
         draw_statusbar(f, app, status_area, album_art);
 
-        if let Some(msg) = &app.status_message {
-            let p = Paragraph::new(msg.as_str()).style(Style::default().fg(Color::Green));
-            f.render_widget(p, notif_area);
-        } else {
-            let footer = if matches!(app.main_view, MainView::Players) {
-                hint_line(
-                    &[
-                        ("t", "power"),
-                        ("s", "sync"),
-                        ("Spc", "play/pause"),
-                        ("n/p", "next/prev"),
-                        ("+/-", "vol"),
-                        ("`", "art mode"),
-                        ("c", "config"),
-                        ("q", "quit"),
-                    ],
-                    app.effective_accent(),
-                    app.use_nerd_icons,
-                )
-            } else if matches!(app.main_view, MainView::Search) {
-                if app.search_input_active {
-                    hint_line(
-                        &[
-                            ("Type", "query"),
-                            ("←/→", "cursor"),
-                            ("Tab", "scope"),
-                            ("Enter", "search"),
-                            ("Esc/↓", "results"),
-                            ("Ctrl-c", "quit"),
-                        ],
-                        app.effective_accent(),
-                        app.use_nerd_icons,
-                    )
-                } else {
-                    hint_line(
-                        &[
-                            ("j/k", "navigate"),
-                            ("Enter", "select"),
-                            ("Esc", "back"),
-                            ("q", "quit"),
-                        ],
-                        app.effective_accent(),
-                        app.use_nerd_icons,
-                    )
-                }
-            } else {
-                hint_line(
-                    &[
-                        ("a", "add to queue"),
-                        ("Spc", "play/pause"),
-                        ("n/p", "next/prev"),
-                        ("+/-", "vol"),
-                        ("`", "art mode"),
-                        ("c", "config"),
-                        ("q", "quit"),
-                    ],
-                    app.effective_accent(),
-                    app.use_nerd_icons,
-                )
-            };
-            f.render_widget(Paragraph::new(footer), notif_area);
-        }
+        draw_footer(f, app, notif_area);
     }
 
     if app.connection != ConnectionState::Connected {
@@ -980,7 +919,7 @@ fn draw_menu_list(
                 if row.active {
                     spans.push(marker(Some(pill_bg)));
                 }
-                spans.push(Span::styled(format!("{} ", sub), Style::default().fg(accent_fg).bg(pill_bg)));
+                spans.push(Span::styled(format!("{} ", sub), cursor_styles(focused).1));
                 spans.push(pill_endcap_right(pill_bg, app.use_nerd_icons));
                 ListItem::new(Line::from(spans))
             } else {
@@ -1011,6 +950,7 @@ fn draw_menu_list(
     // afterwards and draw the scrollbar on the right border column, matching the browse views.
     let total = rows.len();
     let visible = area.height.saturating_sub(2) as usize;
+    app.page_rows.set(visible);
     if total > visible {
         let scroll_area = Rect::new(
             area.x + area.width.saturating_sub(1),
@@ -1121,6 +1061,7 @@ fn render_two_row_view(
 ) {
     draw_two_row_list(
         f,
+        app,
         area,
         title,
         total,
@@ -1130,7 +1071,6 @@ fn render_two_row_view(
         is_loading,
         state,
         thumbnails,
-        app.effective_accent(),
     );
 }
 
@@ -1314,6 +1254,7 @@ fn draw_queue(
     let queue_title = format!(" Queue ({}) ", total);
     draw_two_row_list(
         f,
+        app,
         area,
         &queue_title,
         total,
@@ -1336,7 +1277,6 @@ fn draw_queue(
         false,
         state,
         thumbnails,
-        app.effective_accent(),
     );
 }
 
@@ -1440,6 +1380,7 @@ fn draw_players(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
     let list_area = chunks[1];
     let total = app.players.len();
     let visible = list_area.height as usize;
+    app.page_rows.set(visible);
 
     let offset = if !app.players_focus_global {
         sync_scroll_offset(state, app.main_selected, visible, total)
@@ -1569,6 +1510,7 @@ fn draw_browse_list(
     let titled = format!("{} ({}) ", title.trim_end(), total);
     draw_two_row_list(
         f,
+        app,
         area,
         &titled,
         total,
@@ -1607,7 +1549,6 @@ fn draw_browse_list(
         app.is_loading(),
         state,
         thumbnails,
-        accent,
     );
 }
 
@@ -1932,6 +1873,7 @@ fn draw_search(
 
     draw_windowed_rows(
         f,
+        app,
         results_area,
         total,
         make_row,
@@ -1939,7 +1881,6 @@ fn draw_search(
         results_focused,
         state,
         thumbnails,
-        accent,
     );
 }
 
@@ -2030,6 +1971,7 @@ fn draw_app_search(
 
     draw_windowed_rows(
         f,
+        app,
         results_area,
         total,
         make_row,
@@ -2037,9 +1979,76 @@ fn draw_app_search(
         results_focused,
         state,
         thumbnails,
-        raw_accent,
     );
 }
+
+/// A heading of the Help panel and its keys.
+type HelpSection = (&'static str, &'static [(&'static str, &'static str)]);
+
+const HELP_LEFT: &[HelpSection] = &[
+    (
+        "Navigation",
+        &[
+            ("j / ↓", "Move down"),
+            ("k / ↑", "Move up"),
+            ("PgDn / PgUp", "Move by a page"),
+            ("Home / End", "Jump to top / bottom"),
+            ("Enter / l", "Open, or show an item's actions"),
+            ("Esc / h", "Back"),
+            ("← / →", "Focus sidebar / list"),
+            ("Tab", "Switch between sidebar and list"),
+            ("1–8", "Open a sidebar section"),
+        ],
+    ),
+    (
+        "Playback",
+        &[
+            ("Space", "Play / pause"),
+            ("S", "Stop"),
+            ("n / p", "Next / previous track"),
+            (", / .", "Back / forward 10 seconds"),
+            ("+ / -", "Volume up / down"),
+            ("m", "Mute / unmute"),
+            ("s", "Toggle shuffle"),
+            ("r", "Repeat: off → song → queue → ∞"),
+        ],
+    ),
+];
+
+const HELP_RIGHT: &[HelpSection] = &[
+    (
+        "Library & Queue",
+        &[
+            ("a", "Add selected item to queue"),
+            ("d / Del", "Remove selected item from queue"),
+            ("x", "Clear queue"),
+            ("/", "Filter the list (Esc clears)"),
+        ],
+    ),
+    (
+        "Search",
+        &[("[ / ]", "Previous / next scope"), ("Tab", "Next scope while typing")],
+    ),
+    (
+        "Players",
+        &[
+            ("Enter", "Select player / toggle Global vol"),
+            ("← / →", "Volume down / up"),
+            ("s", "Sync with other players"),
+            ("t", "Power on / off"),
+        ],
+    ),
+    (
+        "App",
+        &[
+            ("`", "Toggle Big Art Mode"),
+            ("c", "Open server configuration"),
+            ("?", "Show this help"),
+            ("q / Ctrl-c", "Quit"),
+            ("Esc Esc", "Ask whether to quit"),
+        ],
+    ),
+];
 
 fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     let raw_accent = app.effective_accent();
@@ -2054,64 +2063,22 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     let block = styled_block(" Keyboard Shortcuts ", border_style, accent).title(version_title());
     let inner = render_bordered_panel(f, block, area);
 
-    let col_w = inner.width / 2;
+    // Two columns when nothing has to wrap for it, else one below the other.
+    let (left_w, right_w) = (help_width(HELP_LEFT) + 2, help_width(HELP_RIGHT));
+    let (left, right, left_w) = if left_w + right_w <= inner.width as usize {
+        (help_lines(HELP_LEFT, left_w, accent, mid), help_lines(HELP_RIGHT, right_w, accent, mid), left_w as u16)
+    } else {
+        let all = [HELP_LEFT, HELP_RIGHT].concat();
+        (help_lines(&all, inner.width as usize, accent, mid), vec![], inner.width)
+    };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(col_w), Constraint::Min(1)])
+        .constraints([Constraint::Length(left_w), Constraint::Min(0)])
         .split(inner);
-
-    let header = |s: &'static str| {
-        Line::from(Span::styled(
-            s,
-            Style::default().fg(accent).add_modifier(Modifier::BOLD),
-        ))
-    };
-
-    let left: Vec<Line> = vec![
-        header("Navigation"),
-        shortcut("j / ↓", "Move down", mid),
-        shortcut("k / ↑", "Move up", mid),
-        shortcut("PgDn", "Jump down 10 items", mid),
-        shortcut("PgUp", "Jump up 10 items", mid),
-        shortcut("Home", "Jump to top", mid),
-        shortcut("End", "Jump to bottom", mid),
-        shortcut("Enter / l / →", "Select / enter / focus main", mid),
-        shortcut("Esc / h / ←", "Back / focus sidebar", mid),
-        shortcut("1–8", "Jump to sidebar item directly", mid),
-        Line::from(""),
-        header("Playback"),
-        shortcut("Space", "Play / pause", mid),
-        shortcut("n", "Next track", mid),
-        shortcut("p", "Previous track", mid),
-        shortcut("s", "Toggle shuffle", mid),
-        shortcut("r", "Cycle repeat (off → single → queue → ∞)", mid),
-        shortcut("+ / =", "Volume up", mid),
-        shortcut("-", "Volume down", mid),
-        shortcut("m", "Mute / unmute", mid),
-    ];
-
-    let right: Vec<Line> = vec![
-        header("Library & Queue"),
-        shortcut("a", "Add selected item to queue", mid),
-        shortcut("d / Del", "Remove selected item from queue", mid),
-        shortcut("x", "Clear queue", mid),
-        shortcut("/", "Filter current list (Esc / Bksp clears)", mid),
-        Line::from(""),
-        header("Search"),
-        shortcut("[ / ]", "Cycle search scope (prev / next)", mid),
-        Line::from(""),
-        header("Players"),
-        shortcut("t", "Toggle player power", mid),
-        shortcut("Enter (on Global vol)", "Toggle global volume control", mid),
-        Line::from(""),
-        header("App"),
-        shortcut("`", "Toggle Big Art Mode", mid),
-        shortcut("c", "Open server configuration", mid),
-        shortcut("q / Ctrl-c", "Quit", mid),
-    ];
 
     let content_lines = left.len().max(right.len()) as u16;
     let visible = inner.height;
+    app.page_rows.set(visible as usize);
     let max_scroll = content_lines.saturating_sub(visible);
     app.help_max_scroll.set(max_scroll);
     let scroll = app.help_scroll.min(max_scroll);
@@ -2141,16 +2108,180 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn shortcut(key: &'static str, desc: &'static str, mid: Color) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("  {:<16}", key), Style::default().fg(Color::White)),
-        Span::styled(desc, Style::default().fg(mid)),
-    ])
+/// Columns the Help panel's key names take, with their indent.
+const HELP_KEY_W: usize = 15;
+
+/// Columns `sections` need so that no description wraps.
+fn help_width(sections: &[HelpSection]) -> usize {
+    let descs = sections.iter().flat_map(|(_, keys)| keys.iter().map(|(_, d)| d.chars().count()));
+    HELP_KEY_W + descs.max().unwrap_or(0)
+}
+
+/// The Help text for `sections`, wrapped to `width` columns.
+fn help_lines(sections: &[HelpSection], width: usize, accent: Color, mid: Color) -> Vec<Line<'static>> {
+    let mut lines = vec![];
+    for (title, keys) in sections {
+        if !lines.is_empty() {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::styled(*title, Style::default().fg(accent).add_modifier(Modifier::BOLD)));
+        for (key, desc) in *keys {
+            for (i, part) in wrap_words(desc, width.saturating_sub(HELP_KEY_W)).into_iter().enumerate() {
+                let key = if i == 0 { format!("  {key}") } else { String::new() };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{key:<HELP_KEY_W$}"), Style::default().fg(Color::White)),
+                    Span::styled(part, Style::default().fg(mid)),
+                ]));
+            }
+        }
+    }
+    lines
+}
+
+/// Split `text` between words into lines of at most `width` characters. A longer word gets a line
+/// of its own.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split(' ') {
+        let line = lines.last_mut().unwrap();
+        if line.is_empty() {
+            line.push_str(word);
+        } else if line.chars().count() + 1 + word.chars().count() <= width {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(word.to_string());
+        }
+    }
+    lines
+}
+
+/// A key and what it does, for the footer.
+type Hint = (&'static str, &'static str);
+
+/// The footer's hints for whatever has the keyboard, most useful first. The second list is always
+/// shown in full; the first gives way from its end when the terminal is narrow.
+fn footer_hints(app: &App) -> (Vec<Hint>, &'static [Hint]) {
+    const TYPING: &[Hint] = &[("Ctrl-c", "quit")];
+    const ANYWHERE: &[Hint] = &[("?", "help"), ("q", "quit")];
+    let mut playback: Vec<Hint> = vec![("Spc", "play/pause"), ("n/p", "next/prev")];
+    if app.now_playing.as_ref().is_some_and(|np| np.duration > 0.0) {
+        playback.push((",/.", "seek"));
+    }
+    playback.push(("+/-", "vol"));
+
+    if app.full_art_mode {
+        // "exit art" stays first: that spot is clickable.
+        let own = [("`", "exit art"), ("Enter", "play"), ("d", "remove")];
+        return ([&own[..], &playback, &[("c", "config")]].concat(), ANYWHERE);
+    }
+    if matches!(app.main_view, MainView::Search) && app.search_input_active {
+        return (vec![("Enter", "search"), ("Tab", "scope"), ("↓", "results")], TYPING);
+    }
+    if matches!(app.main_view, MainView::AppSearch { .. }) && app.app_search_input_active {
+        return (vec![("Enter", "search"), ("↓", "results")], TYPING);
+    }
+    if app.local_filter.as_ref().is_some_and(|f| f.editing) {
+        return (vec![("Enter", "to the list"), ("Esc", "clear filter")], TYPING);
+    }
+
+    let mut hints: Vec<Hint> = vec![];
+    if app.local_filter.is_some() {
+        hints.push(("Esc", "clear filter"));
+    }
+    let enter = ("Enter", enter_action(app));
+    if app.focus_sidebar {
+        hints.extend([("Enter", "open"), ("1-8", "jump")]);
+    } else {
+        match &app.main_view {
+            MainView::MyMusic => hints.push(enter),
+            MainView::RandomMix | MainView::DontStopTheMusic => hints.push(("Enter", "select")),
+            MainView::Library(_) | MainView::Radio | MainView::Apps | MainView::Favourites => {
+                hints.extend([enter, ("a", "add to queue"), ("/", "filter")]);
+            }
+            MainView::Queue if app.queue.is_empty() => {}
+            MainView::Queue => {
+                hints.extend([enter, ("d", "remove"), ("x", "clear"), ("/", "filter")]);
+            }
+            MainView::Players => hints.extend([
+                ("Enter", "select"),
+                ("t", "power"),
+                ("s", "sync"),
+                ("←/→", "vol"),
+                ("m", "mute"),
+            ]),
+            MainView::Help => hints.extend([("↑/↓", "scroll"), ("Esc", "back")]),
+            MainView::Search => hints.extend([
+                enter,
+                ("a", "add to queue"),
+                ("[/]", "scope"),
+                ("→", "edit query"),
+            ]),
+            MainView::AppSearch { .. } => {
+                hints.extend([enter, ("a", "add to queue"), ("→", "edit query")]);
+            }
+        }
+    }
+    hints.extend(playback);
+    hints.extend([("`", "art mode"), ("c", "config")]);
+    (hints, ANYWHERE)
+}
+
+/// What Enter does with the selected item: queue entries and playlists play at once, other songs
+/// and streams open the action menu, and the rest is somewhere to go.
+fn enter_action(app: &App) -> &'static str {
+    let plays = match &app.main_view {
+        MainView::Queue | MainView::Library(LibraryView::Playlists) => true,
+        MainView::Library(LibraryView::Folder { .. }) => app
+            .folder_items
+            .get(app.main_selected)
+            .is_some_and(|i| i.item_type == FolderItemType::Playlist),
+        _ => false,
+    };
+    if plays {
+        "play"
+    } else if utils::is_main_item_playable(app) {
+        "actions"
+    } else {
+        "open"
+    }
+}
+
+/// Columns `hint_line` needs for `hints`.
+fn hints_width(hints: &[Hint]) -> usize {
+    let text: usize = hints.iter().map(|(k, a)| k.chars().count() + a.chars().count() + 3).sum();
+    text + 2 * hints.len().saturating_sub(1)
+}
+
+/// As many of `hints` as fit in `width` columns in front of all of `always`.
+fn fit_hints(mut hints: Vec<Hint>, always: &[Hint], width: usize) -> Vec<Hint> {
+    while !hints.is_empty() && hints_width(&hints) + 2 + hints_width(always) > width {
+        hints.pop();
+    }
+    hints.extend(always);
+    hints
+}
+
+/// The bottom line: the current status message, else the keys that work here.
+fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+    let line = if let Some(msg) = &app.status_message {
+        let style = if msg.is_error {
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Green)
+        };
+        Line::styled(msg.text.clone(), style)
+    } else {
+        let (hints, always) = footer_hints(app);
+        let hints = fit_hints(hints, always, area.width as usize);
+        hint_line(&hints, app.effective_accent(), app.use_nerd_icons)
+    };
+    f.render_widget(Paragraph::new(line), area);
 }
 
 /// Builds a styled hint line: keys are rendered as dark-background chips, descriptions beside them.
 /// In nerd mode the chips use pill rounded endcaps.
-fn hint_line(pairs: &[(&str, &str)], accent: Option<[u8; 3]>, nerd: bool) -> Line<'static> {
+fn hint_line(pairs: &[Hint], accent: Option<[u8; 3]>, nerd: bool) -> Line<'static> {
     let dim = mid_accent_color(accent);
     let chip_bg = btn_bg_color(accent);
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -2334,36 +2465,28 @@ fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, 
         ),
     ]);
     f.render_widget(Paragraph::new(title_line), rows[0]);
-    let artist_label = if app.use_nerd_icons {
-        "  \u{F007} "
-    } else {
-        "  by "
-    }; // nf-fa-user
-    let artist_line = Line::from(vec![
-        Span::raw(indent),
-        Span::styled(artist_label, Style::default().fg(mid)),
-        Span::styled(np.artist.clone(), Style::default().fg(accent)),
-    ]);
-    f.render_widget(Paragraph::new(artist_line), rows[1]);
-
-    let album_text = match np.year {
-        Some(y) => format!("  {} ({})", np.album, y),
-        None => format!("  {}", np.album),
-    };
-    let album_label = if app.use_nerd_icons {
-        "  \u{F025} "
-    } else {
-        "  from "
-    }; // nf-fa-headphones
-    let album_line = Line::from(vec![
-        Span::raw(indent),
-        Span::styled(album_label, Style::default().fg(mid)),
-        Span::styled(
-            album_text.trim_start().to_string(),
-            Style::default().fg(accent),
-        ),
-    ]);
-    f.render_widget(Paragraph::new(album_line), rows[2]);
+    // Radio often has no artist or album: leave such a line out rather than show a bare label.
+    let mut details: Vec<(&str, String)> = vec![];
+    if !np.artist.is_empty() {
+        let label = if app.use_nerd_icons { "  \u{F007} " } else { "  by " }; // nf-fa-user
+        details.push((label, np.artist.clone()));
+    }
+    if !np.album.is_empty() {
+        let label = if app.use_nerd_icons { "  \u{F025} " } else { "  from " }; // nf-fa-headphones
+        let text = match np.year {
+            Some(y) => format!("{} ({})", np.album, y),
+            None => np.album.clone(),
+        };
+        details.push((label, text));
+    }
+    for ((label, text), row) in details.into_iter().zip([rows[1], rows[2]]) {
+        let line = Line::from(vec![
+            Span::raw(indent),
+            Span::styled(label, Style::default().fg(mid)),
+            Span::styled(text, Style::default().fg(accent)),
+        ]);
+        f.render_widget(Paragraph::new(line), row);
+    }
 
     if bigscreen {
         let player_name = app
@@ -2535,11 +2658,14 @@ fn draw_now_playing_info(f: &mut Frame, app: &App, np: &NowPlaying, area: Rect, 
     let bar_w = prog_w.saturating_sub(endcap_cols) as usize;
     let filled = pct * bar_w / 100;
 
-    let time = format!(
-        "{} / {}",
-        format_duration(np.elapsed),
-        format_duration(np.duration),
-    );
+    let elapsed = format_duration(np.elapsed);
+    let time = if np.duration > 0.0 {
+        format!("{} / {}", elapsed, format_duration(np.duration))
+    } else if np.track_id.is_some() {
+        format!("{elapsed} · LIVE") // a stream has no length
+    } else {
+        elapsed
+    };
     let tw = time.chars().count();
 
     // Right-align time text over the progress bar; blend colors at the fill boundary
@@ -2732,19 +2858,7 @@ fn draw_full_art_mode(
 
     draw_queue(f, app, info_rows[1], main_state, thumbnails);
 
-    let footer = hint_line(
-        &[
-            ("`", "exit art"),
-            ("Spc", "play/pause"),
-            ("n/p", "next/prev"),
-            ("+/-", "vol"),
-            ("c", "config"),
-            ("q", "quit"),
-        ],
-        app.effective_accent(),
-        app.use_nerd_icons,
-    );
-    f.render_widget(Paragraph::new(footer), footer_area);
+    draw_footer(f, app, footer_area);
 }
 
 fn draw_disconnected_overlay(f: &mut Frame, area: Rect, state: &ConnectionState) {
@@ -2784,6 +2898,7 @@ fn breadcrumb_str<'a>(stack: impl Iterator<Item = &'a str>, current: &'a str) ->
 #[allow(clippy::too_many_arguments)]
 fn draw_windowed_rows(
     f: &mut Frame,
+    app: &App,
     rows_area: Rect,
     total: usize,
     make_row: impl Fn(usize) -> RowItem,
@@ -2791,9 +2906,9 @@ fn draw_windowed_rows(
     focused: bool,
     state: &mut ListState,
     thumbnails: &mut HashMap<String, StatefulProtocol>,
-    accent: Option<[u8; 3]>,
 ) {
     let visible = ((rows_area.height / 2) as usize).max(1);
+    app.page_rows.set(visible);
     let offset = sync_scroll_offset(state, selected, visible, total);
 
     let text_x = rows_area.x + THUMB_W + THUMB_SEP;
@@ -2808,8 +2923,14 @@ fn draw_windowed_rows(
             break;
         }
 
-        let item = make_row(vis_i);
+        let mut item = make_row(vis_i);
         let is_sel = vis_i == selected;
+        if is_sel {
+            // The accent-tinted second line all but vanishes on the cursor's background.
+            for span in &mut item.line2.spans {
+                span.style.fg = None;
+            }
+        }
 
         let (s1, s2) = if is_sel {
             cursor_styles(focused)
@@ -2866,7 +2987,7 @@ fn draw_windowed_rows(
             total.saturating_sub(visible),
             offset,
             visible,
-            accent,
+            app.effective_accent(),
             focused,
         );
     }
@@ -2878,6 +2999,7 @@ fn draw_windowed_rows(
 #[allow(clippy::too_many_arguments)]
 fn draw_two_row_list(
     f: &mut Frame,
+    app: &App,
     area: Rect,
     title: &str,
     total: usize,
@@ -2887,8 +3009,8 @@ fn draw_two_row_list(
     is_loading: bool,
     state: &mut ListState,
     thumbnails: &mut HashMap<String, StatefulProtocol>,
-    accent: Option<[u8; 3]>,
 ) {
+    let accent = app.effective_accent();
     let border_style = if focused {
         Style::default().fg(focus_border_color(accent))
     } else {
@@ -2913,9 +3035,7 @@ fn draw_two_row_list(
     }
 
     let inner = render_bordered_panel(f, block, area);
-    draw_windowed_rows(
-        f, inner, total, make_row, selected, focused, state, thumbnails, accent,
-    );
+    draw_windowed_rows(f, app, inner, total, make_row, selected, focused, state, thumbnails);
 }
 
 /// Render a left/right button pair into `row`, highlighting the one matching
@@ -4249,12 +4369,152 @@ mod tests {
     // its last line could not be reached.
     #[test]
     fn help_scrolls_to_its_last_line() {
-        let area = Rect::new(0, 0, 120, 30);
+        for (width, height) in [(130, 24), (80, 24), (60, 24)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut app = connected_app();
+            app.main_view = MainView::Help;
+            assert!(find(&render(&app, area), "Esc Esc").is_none(), "width {width}");
+            app.help_scroll = app.help_max_scroll.get();
+            assert!(find(&render(&app, area), "Esc Esc").is_some(), "width {width}");
+        }
+    }
+
+    // Regression: the two columns always got half the panel each and were cut off at its edge.
+    #[test]
+    fn help_is_never_cut_off() {
+        let sections = [HELP_LEFT, HELP_RIGHT].concat();
+        for width in [60, 80, 100, 120, 130, 200] {
+            let mut app = connected_app();
+            app.main_view = MainView::Help;
+            let frame = render(&app, Rect::new(0, 0, width, 120));
+            let screen: String = frame.content.iter().map(|cell| cell.symbol()).collect();
+            for (key, desc) in sections.iter().flat_map(|(_, keys)| *keys) {
+                for word in desc.split(' ') {
+                    assert!(screen.contains(word), "width {width}: {word:?} of {key}");
+                }
+            }
+        }
+        for line in help_lines(&sections, 30, Color::Red, Color::Red) {
+            assert!(line.width() <= 30, "{line}");
+        }
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let lum = |c| {
+            let Color::Rgb(r, g, b) = c else { panic!("not an RGB colour: {c:?}") };
+            let [r, g, b] = [r, g, b].map(|v| {
+                let v = v as f64 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    // Regression: the accent-tinted text kept its colour on the cursor, where it has next to no
+    // contrast whatever the cover's colour.
+    #[test]
+    fn the_selected_row_is_readable() {
         let mut app = connected_app();
-        app.main_view = MainView::Help;
-        assert!(find(&render(&app, area), "Mute / unmute").is_none());
-        app.help_scroll = app.help_max_scroll.get();
-        assert!(find(&render(&app, area), "Mute / unmute").is_some());
+        for accent in [None, Some([237, 69, 81]), Some([60, 120, 220]), Some([90, 200, 90])] {
+            app.accent_color = accent;
+            for focus_sidebar in [false, true] {
+                app.focus_sidebar = focus_sidebar;
+                app.main_view = MainView::Library(LibraryView::Albums { artist_id: None });
+                app.albums = vec![serde_json::from_value(
+                    serde_json::json!({"id": 1, "album": "Record", "artist": "Somebody"}),
+                )
+                .unwrap()];
+                let frame = render(&app, Rect::new(0, 0, 120, 50));
+                let album_artist = &frame[find(&frame, "Somebody").unwrap()];
+                app.main_view = MainView::MyMusic;
+                let frame = render(&app, Rect::new(0, 0, 120, 50));
+                let description = &frame[find(&frame, "your music library").unwrap()];
+                for cell in [album_artist, description] {
+                    let ratio = contrast(cell.fg, cell.bg);
+                    assert!(ratio >= 4.5, "{accent:?} {focus_sidebar}: {ratio:.1}");
+                }
+            }
+        }
+    }
+
+    // Regression: radio showed "4:29 / 0:00" and bare labels for its missing artist and album.
+    #[test]
+    fn a_live_stream_has_no_length() {
+        let area = Rect::new(0, 0, 120, 50);
+        let mut app = playing_app("Kitchen");
+        let np = app.now_playing.as_mut().unwrap();
+        (np.duration, np.elapsed) = (0.0, 269.0);
+        let frame = render(&app, area);
+        assert!(find(&frame, "4:29 · LIVE").is_some());
+        assert!(find(&frame, "0:00").is_none());
+        assert!(find(&frame, "  by ").is_none() && find(&frame, "  from ").is_none());
+
+        // An album without an artist takes the first line.
+        app.now_playing.as_mut().unwrap().album = "Show".into();
+        let frame = render(&app, area);
+        assert_eq!(find(&frame, "from Show").unwrap().1, find(&frame, "Some Song").unwrap().1 + 1);
+
+        app.now_playing.as_mut().unwrap().duration = 300.0;
+        assert!(find(&render(&app, area), "4:29 / 5:00").is_some());
+    }
+
+    // Regression: errors looked like successes, and Big Art Mode showed neither.
+    #[test]
+    fn messages_show_in_every_layout_and_errors_stand_out() {
+        let area = Rect::new(0, 0, 120, 50);
+        for full_art_mode in [false, true] {
+            for (is_error, color) in [(false, Color::Green), (true, Color::Red)] {
+                let mut app = playing_app("Kitchen");
+                app.full_art_mode = full_art_mode;
+                app.status_message = Some(crate::app::StatusMessage { text: "Note".into(), is_error });
+                let frame = render(&app, area);
+                let (x, y) = find(&frame, "Note").unwrap();
+                assert_eq!((y, frame[(x, y)].fg), (49, color), "art {full_art_mode}");
+            }
+        }
+    }
+
+    fn footer(app: &App, width: u16) -> String {
+        let frame = render(app, Rect::new(0, 0, width, 30));
+        (0..width).map(|x| frame[(x, 29)].symbol()).collect()
+    }
+
+    // Regression: one fixed list for most views, cut off at the edge of an 80-column terminal.
+    #[test]
+    fn the_footer_fits_and_names_the_keys_of_the_view() {
+        let mut app = playing_app("Kitchen");
+        app.queue = vec![serde_json::from_value(serde_json::json!({"title": "t"})).unwrap()];
+        let views = [
+            (MainView::MyMusic, " Enter  open"),
+            (MainView::Library(LibraryView::Artists), " /  filter"),
+            (MainView::Library(LibraryView::Playlists), " Enter  play "),
+            (MainView::Queue, " Enter  play "),
+            (MainView::Queue, " d  remove"),
+            (MainView::Players, " s  sync"),
+            (MainView::Help, " ↑/↓  scroll"),
+            (MainView::Search, " [/]  scope"),
+        ];
+        app.focus_sidebar = false;
+        for (view, key) in views {
+            app.main_view = view;
+            for width in [60, 80, 130] {
+                let text = footer(&app, width);
+                assert!(width < 80 || text.contains(key), "{key:?} missing at {width}: {text}");
+                assert!(text.trim_end().ends_with(" ?  help   q  quit"), "{width}: {text}");
+            }
+        }
+        assert!(footer(&app, 130).contains(",/."));
+        app.now_playing.as_mut().unwrap().duration = 0.0; // radio can't seek
+        assert!(!footer(&app, 130).contains(",/."));
+        // `q` is just a letter while typing.
+        app.search_input_active = true;
+        assert!(!footer(&app, 130).contains(" q  quit"));
+        assert!(footer(&app, 130).contains(" Ctrl-c  quit"));
+        app.search_input_active = false;
+        app.full_art_mode = true;
+        assert!(footer(&app, 80).starts_with(" `  exit art"));
     }
 
     #[test]
