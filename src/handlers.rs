@@ -8,7 +8,7 @@ use ratatui::widgets::ListState;
 
 use crate::api::{FolderItemType, LmsClient, PlaySource, Track};
 use crate::app::{
-    App, AppMsg, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
+    App, AppMsg, AppSearchNav, ConnectionState, ContextMenu, FieldKind, FolderNav, IMAGE_PROTOCOLS, LibraryView,
     MainView, MyMusicEntry, RadioNav, RandomMixEntry, SearchResultItem, SearchScope, SidebarItem, SyncModal,
 };
 use crate::discovery;
@@ -464,10 +464,7 @@ async fn handle_full_art_mouse(
                 app.full_art_mode = false;
                 cfg.full_art_mode = false;
                 let _ = cfg.save();
-                app.main_view = MainView::Players;
-                app.focus_sidebar = false;
-                app.players_focus_global = false;
-                app.main_selected = 0;
+                jump_to(app, MainView::Players);
             }
         }
         MouseEventKind::ScrollUp => {
@@ -603,10 +600,7 @@ pub async fn handle_mouse_event(
 
             let title_rect = ui::compute_statusbar_title_area(terminal_area, app.status_height);
             if point_in(col, row, title_rect) {
-                app.main_view = MainView::Players;
-                app.focus_sidebar = false;
-                app.players_focus_global = false;
-                app.main_selected = 0;
+                jump_to(app, MainView::Players);
                 return;
             }
 
@@ -620,9 +614,8 @@ pub async fn handle_mouse_event(
                 if matches!(app.main_view, MainView::Queue) {
                     app.main_selected = idx;
                 } else {
-                    app.main_view = MainView::Queue;
-                    app.focus_sidebar = false;
-                    app.main_selected = idx;
+                    jump_to(app, MainView::Queue);
+                    app.main_selected = now_playing_queue_index(app);
                 }
                 return;
             }
@@ -1508,6 +1501,35 @@ fn nav_down(app: &mut App) {
     }
 }
 
+/// Open `view` one level below the current one: Back returns here, to the same row.
+fn go_to(app: &mut App, view: MainView) {
+    filter::clear(app); // maps the cursor to its row in the full list
+    app.history.push((app.main_view.clone(), app.main_selected));
+    app.main_view = view;
+    app.main_selected = 0;
+}
+
+/// Jump to a view that isn't below the current one, such as a sidebar section.
+fn jump_to(app: &mut App, view: MainView) {
+    filter::clear(app);
+    app.history.clear();
+    app.main_view = view;
+    app.main_selected = 0;
+    app.focus_sidebar = false;
+    app.players_focus_global = false;
+}
+
+/// Undo the last `go_to`, or focus the sidebar at the top of a section.
+fn go_back(app: &mut App) {
+    if let Some((view, selected)) = app.history.pop() {
+        app.main_view = view;
+        app.main_selected = selected.min(utils::main_list_len(app).saturating_sub(1));
+    } else {
+        app.focus_sidebar = true;
+        app.players_focus_global = false;
+    }
+}
+
 /// Esc/Backspace: clear an active filter, else pop one level of navigation for the current view.
 fn navigate_back(app: &mut App) {
     if app.local_filter.is_some() {
@@ -1515,118 +1537,71 @@ fn navigate_back(app: &mut App) {
         // handle_local_filter_key upstream), Back/Esc/Backspace clears the filter and
         // stays on the same view rather than navigating away.
         filter::clear(app);
-    } else if !app.focus_sidebar {
-        match &app.main_view.clone() {
-            MainView::Library(LibraryView::Tracks { album_id: Some(_) }) => {
-                if let Some(prev) = app.previous_view.take() {
-                    app.main_view = prev;
-                } else {
-                    app.main_view =
-                        MainView::Library(LibraryView::Albums { artist_id: None });
-                    app.main_selected = 0;
-                }
-            }
-            MainView::Library(LibraryView::Albums { artist_id: Some(_) }) => {
-                if let Some(prev) = app.previous_view.take() {
-                    app.main_view = prev;
-                } else {
-                    app.main_view = MainView::Library(LibraryView::Artists);
-                    app.main_selected = 0;
-                }
-            }
-            MainView::Library(LibraryView::Folder { .. }) => {
-                if let Some(prev) = app.folder_nav_stack.pop() {
-                    app.folder_items = prev.items;
-                    app.main_selected = prev.selected;
-                    app.folder_title = prev.title;
-                    app.main_view = MainView::Library(LibraryView::Folder {
-                        folder_id: prev.folder_id,
-                    });
-                } else {
-                    app.main_view = MainView::MyMusic;
-                    app.main_selected = 0;
-                }
-            }
-            MainView::Library(LibraryView::Artists)
-            | MainView::Library(LibraryView::AlbumArtists)
-            | MainView::Library(LibraryView::Albums { artist_id: None })
-            | MainView::Library(LibraryView::Tracks { album_id: None })
-            | MainView::Library(LibraryView::Playlists)
-            | MainView::Library(LibraryView::RecentlyPlayedArtists)
-            | MainView::Library(LibraryView::NewMusic) => {
-                if let Some(prev) = app.previous_view.take() {
-                    app.main_view = prev;
-                } else {
-                    app.main_view = MainView::MyMusic;
-                    app.main_selected = 0;
-                }
-            }
-            MainView::MyMusic => {
-                app.focus_sidebar = true;
-                app.players_focus_global = false;
-            }
-            MainView::RandomMix => {
-                app.main_view = MainView::MyMusic;
-                app.main_selected =
-                    MyMusicEntry::ALL.iter().position(|e| *e == MyMusicEntry::RandomMix).unwrap_or(0);
-            }
-            MainView::DontStopTheMusic => {
-                app.main_view = MainView::RandomMix;
-                app.main_selected = RandomMixEntry::ALL
-                    .iter()
-                    .position(|e| *e == RandomMixEntry::DontStopTheMusic)
-                    .unwrap_or(0);
-            }
-            MainView::Radio => {
-                if let Some(prev) = app.radio_nav_stack.pop() {
-                    app.radio_items = prev.items;
-                    app.main_selected = prev.selected;
-                    app.radio_title = prev.title;
-                } else if let Some(prev) = app.previous_view.take() {
-                    app.main_view = prev;
-                } else {
-                    app.focus_sidebar = true;
-                }
-            }
-            MainView::Apps => {
-                if let Some(prev) = app.app_nav_stack.pop() {
-                    app.app_items = prev.items;
-                    app.main_selected = prev.selected;
-                    app.app_title = prev.title;
-                } else if let Some(prev) = app.previous_view.take() {
-                    app.main_view = prev;
-                } else {
-                    app.focus_sidebar = true;
-                }
-            }
-            MainView::Favourites => {
-                if let Some(prev) = app.fav_nav_stack.pop() {
-                    app.fav_items = prev.items;
-                    app.main_selected = prev.selected;
-                    app.fav_title = prev.title;
-                } else {
-                    app.focus_sidebar = true;
-                }
-            }
-            MainView::Search => {
-                app.focus_sidebar = true;
-                app.search_input_active = false;
-            }
-            MainView::AppSearch { .. } => {
-                if app.app_search_input_active {
-                    app.app_search_input_active = false;
-                } else {
-                    app.main_view = MainView::Apps;
-                    app.app_search_query = String::new();
-                    app.app_search_cursor_pos = 0;
-                    app.app_search_results = vec![];
-                }
-            }
-            _ => {
-                app.focus_sidebar = true;
-                app.players_focus_global = false;
+        return;
+    }
+    if app.focus_sidebar {
+        return;
+    }
+    match &app.main_view {
+        MainView::Library(LibraryView::Folder { .. }) => {
+            if let Some(prev) = app.folder_nav_stack.pop() {
+                app.folder_items = prev.items;
+                app.main_selected = prev.selected;
+                app.folder_title = prev.title;
+                app.main_view = MainView::Library(LibraryView::Folder {
+                    folder_id: prev.folder_id,
+                });
+            } else {
+                go_back(app);
             }
         }
+        MainView::Radio => {
+            if let Some(prev) = app.radio_nav_stack.pop() {
+                app.radio_items = prev.items;
+                app.main_selected = prev.selected;
+                app.radio_title = prev.title;
+            } else {
+                go_back(app);
+            }
+        }
+        MainView::Apps => {
+            if let Some(prev) = app.app_nav_stack.pop() {
+                app.app_items = prev.items;
+                app.main_selected = prev.selected;
+                app.app_title = prev.title;
+                if let Some(search) = prev.search {
+                    app.main_view = search.view;
+                    app.app_search_results = search.results;
+                    app.main_selected = search.selected;
+                }
+            } else {
+                go_back(app);
+            }
+        }
+        MainView::Favourites => {
+            if let Some(prev) = app.fav_nav_stack.pop() {
+                app.fav_items = prev.items;
+                app.main_selected = prev.selected;
+                app.fav_title = prev.title;
+            } else {
+                go_back(app);
+            }
+        }
+        MainView::Search => {
+            app.search_input_active = false;
+            go_back(app);
+        }
+        MainView::AppSearch { .. } => {
+            if app.app_search_input_active {
+                app.app_search_input_active = false;
+            } else {
+                app.app_search_query = String::new();
+                app.app_search_cursor_pos = 0;
+                app.app_search_results = vec![];
+                go_back(app);
+            }
+        }
+        _ => go_back(app),
     }
 }
 
@@ -1943,12 +1918,14 @@ fn push_nav(
         title,
         items,
         selected,
+        search: None,
     });
 }
 
 async fn activate_sidebar_item(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<AppMsg>) {
     // Re-entering the same section doesn't change `main_view`, so drop its filter here.
     filter::clear(app);
+    app.history.clear();
     app.main_selected = 0;
     app.players_focus_global = false;
     match app.sidebar_items.get(app.sidebar_selected).cloned() {
@@ -2416,59 +2393,50 @@ fn select_my_music(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<App
                 app.is_loading = true;
                 background::load_artists(client.clone(), tx.clone());
             }
-            app.main_view = MainView::Library(LibraryView::Artists);
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Artists));
         }
         MyMusicEntry::AlbumArtists => {
             if app.album_artists.is_empty() {
                 app.is_loading = true;
                 background::load_album_artists(client.clone(), tx.clone());
             }
-            app.main_view = MainView::Library(LibraryView::AlbumArtists);
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::AlbumArtists));
         }
         MyMusicEntry::RecentlyPlayedArtists => {
             app.is_loading = true;
             background::load_recent_artists(50, client.clone(), tx.clone());
-            app.main_view = MainView::Library(LibraryView::RecentlyPlayedArtists);
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::RecentlyPlayedArtists));
         }
         MyMusicEntry::Albums => {
             app.is_loading = true;
             background::load_albums(None, client.clone(), tx.clone());
-            app.main_view = MainView::Library(LibraryView::Albums { artist_id: None });
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Albums { artist_id: None }));
         }
         MyMusicEntry::NewMusic => {
             app.is_loading = true;
             background::load_new_music(50, client.clone(), tx.clone());
-            app.main_view = MainView::Library(LibraryView::NewMusic);
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::NewMusic));
         }
         MyMusicEntry::Tracks => {
             app.is_loading = true;
             background::load_all_tracks(client.clone(), tx.clone());
-            app.main_view = MainView::Library(LibraryView::Tracks { album_id: None });
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Tracks { album_id: None }));
         }
         MyMusicEntry::Playlists => {
             app.is_loading = true;
             background::load_playlists(client.clone(), tx.clone());
-            app.main_view = MainView::Library(LibraryView::Playlists);
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Playlists));
         }
         MyMusicEntry::Folders => {
             app.folder_items = vec![];
             app.folder_nav_stack = vec![];
             app.folder_title = "Folders".to_string();
-            app.main_view = MainView::Library(LibraryView::Folder { folder_id: None });
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Folder { folder_id: None }));
             app.is_loading = true;
             background::load_folder_items(None, client.clone(), tx.clone());
         }
         MyMusicEntry::RandomMix => {
-            app.main_view = MainView::RandomMix;
-            app.main_selected = 0;
+            go_to(app, MainView::RandomMix);
             refresh_random_mix(app, client, tx);
         }
     }
@@ -2519,8 +2487,8 @@ fn select_random_mix(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sender<A
                 );
                 return;
             }
+            go_to(app, MainView::DontStopTheMusic);
             app.main_selected = app.dstm_providers.iter().position(|p| p.selected).unwrap_or(0);
-            app.main_view = MainView::DontStopTheMusic;
         }
     }
 }
@@ -2599,18 +2567,14 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
         SearchResultItem::Artist(a) => {
             let id = utils::json_id_to_string(&a.id);
             background::load_albums(Some(id.clone()), client.clone(), tx.clone());
-            app.previous_view = Some(MainView::Search);
-            app.main_view = MainView::Library(LibraryView::Albums {
+            go_to(app, MainView::Library(LibraryView::Albums {
                 artist_id: Some(id),
-            });
-            app.main_selected = 0;
+            }));
         }
         SearchResultItem::Album(alb) => {
             let id = utils::json_id_to_string(&alb.id);
             background::load_tracks(id.clone(), client.clone(), tx.clone());
-            app.previous_view = Some(MainView::Search);
-            app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some(id) });
-            app.main_selected = 0;
+            go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
         }
         SearchResultItem::Track(t) => {
             if let Some(pid) = app.active_pid() {
@@ -2635,9 +2599,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
                 app.app_items = vec![];
                 app.app_nav_stack = vec![];
                 app.app_title = item.name.clone();
-                app.previous_view = Some(MainView::Search);
-                app.main_view = MainView::Apps;
-                app.main_selected = 0;
+                go_to(app, MainView::Apps);
                 background::load_app_items(pid, cmd, item_id, client.clone(), tx.clone());
             }
         }
@@ -2650,9 +2612,7 @@ fn select_search_result(app: &mut App, client: &Arc<LmsClient>, tx: &mpsc::Sende
                 app.radio_items = vec![];
                 app.radio_nav_stack = vec![];
                 app.radio_title = item.name.clone();
-                app.previous_view = Some(MainView::Search);
-                app.main_view = MainView::Radio;
-                app.main_selected = 0;
+                go_to(app, MainView::Radio);
                 app.is_loading = true;
                 background::load_radio_items(pid, cmd, item_id, client.clone(), tx.clone());
             } else if item.is_playable()
@@ -2671,22 +2631,15 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
         MainView::DontStopTheMusic => select_dstm_provider(app, client, tx),
         // Every artist list drills into the same Albums view; they differ only in source vec.
         MainView::Library(
-            view @ (LibraryView::Artists
-            | LibraryView::AlbumArtists
-            | LibraryView::RecentlyPlayedArtists),
+            LibraryView::Artists | LibraryView::AlbumArtists | LibraryView::RecentlyPlayedArtists,
         ) => {
             if let Some(artist) = app.view_artists().and_then(|l| l.get(app.main_selected)) {
                 let id = utils::json_id_to_string(&artist.id);
                 app.is_loading = true;
-                // Recently Played isn't Albums' natural parent, so remember where to go back to.
-                if view == LibraryView::RecentlyPlayedArtists {
-                    app.previous_view = Some(MainView::Library(view));
-                }
                 background::load_albums(Some(id.clone()), client.clone(), tx.clone());
-                app.main_view = MainView::Library(LibraryView::Albums {
+                go_to(app, MainView::Library(LibraryView::Albums {
                     artist_id: Some(id),
-                });
-                app.main_selected = 0;
+                }));
             }
         }
         MainView::Library(LibraryView::Albums { .. }) => {
@@ -2694,8 +2647,7 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                 let id = utils::json_id_to_string(&album.id);
                 app.is_loading = true;
                 background::load_tracks(id.clone(), client.clone(), tx.clone());
-                app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some(id) });
-                app.main_selected = 0;
+                go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
             }
         }
         MainView::Library(LibraryView::Folder { folder_id }) => {
@@ -2719,10 +2671,8 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
             if let Some(album) = app.new_music.get(app.main_selected) {
                 let id = utils::json_id_to_string(&album.id);
                 app.is_loading = true;
-                app.previous_view = Some(MainView::Library(LibraryView::NewMusic));
                 background::load_tracks(id.clone(), client.clone(), tx.clone());
-                app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some(id) });
-                app.main_selected = 0;
+                go_to(app, MainView::Library(LibraryView::Tracks { album_id: Some(id) }));
             }
         }
         MainView::Library(LibraryView::Tracks { album_id }) => {
@@ -2803,12 +2753,11 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     && let Some(cmd) = item.cmd.clone()
                 {
                     let item_id = item.item_id.clone();
-                    app.main_view = MainView::AppSearch { cmd, item_id };
+                    go_to(app, MainView::AppSearch { cmd, item_id });
                     app.app_search_query = String::new();
                     app.app_search_cursor_pos = 0;
                     app.app_search_results = vec![];
                     app.app_search_input_active = true;
-                    app.main_selected = 0;
                     app.focus_sidebar = false;
                 } else if item.is_navigable()
                     && let Some(cmd) = item.cmd
@@ -2840,12 +2789,16 @@ pub async fn handle_main_select(app: &mut App, client: &Arc<LmsClient>, tx: &mps
                     && item.item_id.is_some()
                 {
                     let pid = app.active_pid().unwrap_or_default();
-                    push_nav(
-                        &mut app.app_nav_stack,
-                        app.app_title.clone(),
-                        std::mem::take(&mut app.app_items),
-                        0,
-                    );
+                    app.app_nav_stack.push(RadioNav {
+                        title: app.app_title.clone(),
+                        items: std::mem::take(&mut app.app_items),
+                        selected: 0,
+                        search: Some(AppSearchNav {
+                            view: app.main_view.clone(),
+                            results: std::mem::take(&mut app.app_search_results),
+                            selected: app.main_selected,
+                        }),
+                    });
                     app.app_title = item.name.clone();
                     app.main_selected = 0;
                     app.is_loading = true;
@@ -3722,6 +3675,105 @@ mod tests {
             filter::clear(&mut x.app);
             assert_eq!(utils::main_list_len(&x.app), 1, "{view:?}");
         }
+    }
+
+    async fn select(x: &mut Ctx, row: usize) {
+        x.app.main_selected = row;
+        handle_main_select(&mut x.app, &x.client, &x.tx).await;
+    }
+
+    fn artist(id: u32) -> crate::api::Artist {
+        serde_json::from_value(json!({"id": id, "artist": format!("artist{id}")})).unwrap()
+    }
+
+    fn album(id: u32) -> crate::api::Album {
+        serde_json::from_value(json!({"id": id, "album": format!("album{id}")})).unwrap()
+    }
+
+    fn my_music_row(entry: MyMusicEntry) -> usize {
+        MyMusicEntry::ALL.iter().position(|e| *e == entry).unwrap()
+    }
+
+    // Regression: there was a single "previous view" slot, which most paths never set, so Back from
+    // an album skipped the artist's albums and the artist list.
+    #[tokio::test]
+    async fn back_retraces_every_level_with_its_cursor() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.artists = (0..5).map(artist).collect();
+        let row = my_music_row(MyMusicEntry::Artists);
+        select(&mut x, row).await;
+        select(&mut x, 3).await;
+        x.app.albums = (0..4).map(album).collect();
+        select(&mut x, 2).await;
+        assert_eq!(x.app.main_view, MainView::Library(LibraryView::Tracks { album_id: Some("2".into()) }));
+
+        let albums = LibraryView::Albums { artist_id: Some("3".into()) };
+        for (view, selected) in [
+            (MainView::Library(albums), 2),
+            (MainView::Library(LibraryView::Artists), 3),
+            (MainView::MyMusic, row),
+        ] {
+            navigate_back(&mut x.app);
+            assert_eq!((&x.app.main_view, x.app.main_selected), (&view, selected));
+        }
+        assert!(!x.app.focus_sidebar);
+        navigate_back(&mut x.app);
+        assert!(x.app.focus_sidebar, "top of the section");
+    }
+
+    #[tokio::test]
+    async fn back_from_a_search_result_retraces_to_the_results() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Search;
+        x.app.search_results = (0..3).map(|i| SearchResultItem::Artist(artist(i))).collect();
+        select(&mut x, 1).await;
+        x.app.albums = vec![album(0)];
+        select(&mut x, 0).await;
+        navigate_back(&mut x.app);
+        assert!(matches!(x.app.main_view, MainView::Library(LibraryView::Albums { .. })));
+        navigate_back(&mut x.app);
+        assert_eq!((&x.app.main_view, x.app.main_selected), (&MainView::Search, 1));
+    }
+
+    // Regression: leaving a search drill-down through the sidebar kept the slot, and a later Back
+    // elsewhere jumped to Search.
+    #[tokio::test]
+    async fn a_sidebar_jump_forgets_where_back_led() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.main_view = MainView::Search;
+        x.app.search_results = vec![SearchResultItem::Artist(artist(0))];
+        select(&mut x, 0).await;
+        x.app.sidebar_selected = 0; // My Music
+        activate_sidebar_item(&mut x.app, &x.client, &x.tx).await;
+        let row = my_music_row(MyMusicEntry::Albums);
+        select(&mut x, row).await;
+        navigate_back(&mut x.app);
+        assert_eq!(x.app.main_view, MainView::MyMusic);
+    }
+
+    #[tokio::test]
+    async fn back_from_an_in_app_search_result_returns_to_the_results() {
+        let mut x = ctx(&["A"], "A").await;
+        x.app.focus_sidebar = false;
+        x.app.main_view = MainView::Apps;
+        let mut search = folder("New Search");
+        search.item_type = "search".into();
+        x.app.app_items = vec![folder("Home"), search];
+        select(&mut x, 1).await;
+        x.app.app_search_input_active = false;
+        x.app.app_search_results = vec![folder("one"), folder("two")];
+        select(&mut x, 1).await;
+        assert_eq!(x.app.main_view, MainView::Apps);
+
+        navigate_back(&mut x.app);
+        assert!(matches!(x.app.main_view, MainView::AppSearch { .. }));
+        assert_eq!(names(&x.app.app_search_results), ["one", "two"]);
+        assert_eq!(x.app.main_selected, 1);
+        navigate_back(&mut x.app);
+        assert_eq!((&x.app.main_view, x.app.main_selected), (&MainView::Apps, 1));
+        assert_eq!(names(&x.app.app_items), ["Home", "New Search"]);
     }
 
     // Regression: the filtered subset was saved as the parent list, and the filter stayed active one

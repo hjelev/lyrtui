@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Playing a track from an album started a different one when shuffle was on, and briefly played the first track when it was off
 - Opening an item from a list narrowed with `/` broke *Back*: items went missing or showed up under the wrong title. Clearing the filter also keeps the cursor on the same item now
 - Opening the `/` filter before a list had finished loading threw the loaded list away when the filter was closed
+- *Back* skipped levels (an album opened from an artist went to all albums, then to My Music) and could jump to an old search. It now retraces your steps one at a time, with the cursor where you left it
 - Crash in the config menu when typing after clicking a discovered server while a field was being edited
 - A crash no longer leaves the terminal in an unusable state
 

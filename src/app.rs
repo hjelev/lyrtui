@@ -307,6 +307,16 @@ pub struct RadioNav {
     pub items: Vec<RadioItem>,
     /// Cursor position to restore on Back.
     pub selected: usize,
+    /// Set when the level was opened from an in-app search: Back returns to those results.
+    pub search: Option<AppSearchNav>,
+}
+
+/// An in-app search to return to: its view, results and cursor row.
+#[derive(Debug, Clone)]
+pub struct AppSearchNav {
+    pub view: MainView,
+    pub results: Vec<RadioItem>,
+    pub selected: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -441,7 +451,9 @@ pub struct App {
     pub saved_main_selected: Option<usize>,
     pub sidebar_items: Vec<SidebarItem>,
     pub main_view: MainView,
-    pub previous_view: Option<MainView>,
+    /// Views to return to on Back, oldest first, each with its cursor row. Starts over at every
+    /// sidebar section. Radio/Apps/Favourites/Folder levels have their own `*_nav_stack`s.
+    pub history: Vec<(MainView, usize)>,
     pub focus_sidebar: bool,
     pub players_focus_global: bool,
     pub global_volume_control: bool,
@@ -586,7 +598,7 @@ impl App {
                 SidebarItem::Help,
             ],
             main_view: MainView::MyMusic,
-            previous_view: None,
+            history: vec![],
             focus_sidebar: true,
             players_focus_global: false,
             global_volume_control: false,
@@ -664,7 +676,7 @@ impl App {
         self.folder_nav_stack.clear();
         self.artist_artwork.clear();
         self.folder_artwork.clear();
-        self.previous_view = None;
+        self.history.clear();
         if matches!(self.main_view, MainView::Library(_)) {
             self.main_view = MainView::MyMusic;
             self.main_selected = 0;
