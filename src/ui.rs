@@ -922,7 +922,7 @@ fn draw_dstm_picker(f: &mut Frame, app: &App, area: Rect, state: &mut ListState)
         .iter()
         .map(|p| MenuRow {
             icon,
-            label: strip_wide_chars(&p.label),
+            label: strip_emoji(&p.label),
             sub: String::new(),
             active: p.selected,
         })
@@ -1074,7 +1074,7 @@ fn track_row_item(
         thumb_url,
         line1: Line::from(vec![
             Span::styled(icon, icon_style),
-            Span::styled(strip_wide_chars(&t.title), title_style),
+            Span::styled(strip_emoji(&t.title), title_style),
         ]),
         line2: Line::from(Span::styled(subtitle, l2_style)),
         duration: t.duration.map(format_duration),
@@ -1085,7 +1085,7 @@ fn track_row_item(
 /// icons are enabled, otherwise just the name is shown. Collapses the identical
 /// `if app.use_nerd_icons { ... } else { ... }` blocks repeated across the library views.
 fn nerd_line(app: &App, icon: &'static str, name: String) -> Line<'static> {
-    let clean = strip_wide_chars(&name);
+    let clean = strip_emoji(&name);
     if app.use_nerd_icons {
         Line::from(vec![
             Span::styled(
@@ -1239,7 +1239,7 @@ fn draw_library(
                 RowItem {
                     thumb_url,
                     line1: Line::from(Span::styled(
-                        format!("{}{}", icon, strip_wide_chars(&item.filename)),
+                        format!("{}{}", icon, strip_emoji(&item.filename)),
                         Style::default().fg(fg),
                     )),
                     line2: Line::from(Span::styled(label, Style::default().fg(mid))),
@@ -1475,17 +1475,7 @@ fn draw_players(f: &mut Frame, app: &App, area: Rect, state: &mut ListState) {
         let marker = if active { "● " } else { "○ " };
         let name_raw = format!("{}{}", marker, p.name);
 
-        // Pad/truncate to name_col_w display chars.
-        let name_padded = if name_raw.chars().count() > name_col_w {
-            let s: String = name_raw
-                .chars()
-                .take(name_col_w.saturating_sub(1))
-                .collect();
-            format!("{}…", s)
-        } else {
-            format!("{:<width$}", name_raw, width = name_col_w)
-        };
-        let label = format!(" {}  ", name_padded);
+        let label = format!(" {}  ", fit_to_cols(&name_raw, name_col_w));
 
         let row_bg = if is_sel { PILL_BG_FOCUSED } else { Color::Reset };
         let name_fg = if is_sel {
@@ -1596,7 +1586,7 @@ fn draw_browse_list(
             RowItem {
                 thumb_url: item.artwork_url.clone(),
                 line1: Line::from(Span::styled(
-                    format!("{}{}", icon, strip_wide_chars(&item.name)),
+                    format!("{}{}", icon, strip_emoji(&item.name)),
                     Style::default().fg(name_fg),
                 )),
                 line2: Line::from(Span::styled(
@@ -3695,7 +3685,17 @@ fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn strip_wide_chars(s: &str) -> String {
+/// Whether a double-width character is text (Chinese, Japanese, Korean) rather than an emoji.
+fn is_wide_text(ch: char) -> bool {
+    match ch as u32 {
+        0x3000..=0x30FF | 0xFF00..=0xFFEF => true, // CJK punctuation, kana, full-width forms
+        0x1F000..=0x1FFFF => false,                // emoji, some of which count as alphabetic
+        _ => ch.is_alphabetic(),
+    }
+}
+
+/// Removes emoji, which terminals disagree on the width of, and the double spaces they leave.
+fn strip_emoji(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
     for ch in s.chars() {
@@ -3703,7 +3703,7 @@ fn strip_wide_chars(s: &str) -> String {
             '\u{200D}' | '\u{FE0F}' | '\u{20E3}' => continue,
             _ => {}
         }
-        if UnicodeWidthChar::width(ch).unwrap_or(1) >= 2 {
+        if UnicodeWidthChar::width(ch).unwrap_or(1) >= 2 && !is_wide_text(ch) {
             continue;
         }
         if ch == ' ' {
@@ -3717,6 +3717,27 @@ fn strip_wide_chars(s: &str) -> String {
         out.push(ch);
     }
     out.trim_end().to_string()
+}
+
+/// Pad or truncate `s` to exactly `cols` terminal columns.
+fn fit_to_cols(s: &str, cols: usize) -> String {
+    let width = Line::raw(s).width();
+    if width <= cols {
+        return format!("{s}{}", " ".repeat(cols - width));
+    }
+    let (mut out, mut used) = (String::new(), 0);
+    for ch in s.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w + 1 > cols {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    // A double-width character that didn't fit leaves a column over.
+    out.push_str(&" ".repeat(cols.saturating_sub(used + 1)));
+    out
 }
 
 fn truncate_line_to_cols(line: Line<'static>, max_cols: u16) -> Line<'static> {
@@ -4195,6 +4216,28 @@ mod tests {
             let rect = compute_full_art_footer_player_rect(area, &app);
             assert_eq!((rect.right() - 1 - name.chars().count() as u16, rect.y), (x, y), "{width} {name}");
         }
+    }
+
+    // Regression: every double-width character was dropped as if it were an emoji, so titles in
+    // Chinese, Japanese or Korean came out blank.
+    #[test]
+    fn east_asian_titles_are_shown() {
+        assert_eq!(strip_emoji("東京事変「能動的三分間」"), "東京事変「能動的三分間」");
+        assert_eq!(strip_emoji("방탄소년단 ラジオ！"), "방탄소년단 ラジオ！");
+        assert_eq!(strip_emoji("🎵 Hits 🎉 2024 🈁"), " Hits 2024");
+
+        let mut app = connected_app();
+        app.main_view = MainView::Library(LibraryView::Artists);
+        app.artists = vec![serde_json::from_value(serde_json::json!({"id": 1, "artist": "東京事変"})).unwrap()];
+        assert!(find(&render(&app, Rect::new(0, 0, 120, 50)), "東").is_some());
+    }
+
+    #[test]
+    fn names_fill_their_column_exactly() {
+        assert_eq!(fit_to_cols("abc", 5), "abc  ");
+        assert_eq!(fit_to_cols("abcdef", 5), "abcd…");
+        assert_eq!(fit_to_cols("東京事変", 6), "東京… ");
+        assert_eq!(fit_to_cols("東京", 4), "東京");
     }
 
     fn state_with_offset(off: usize) -> ListState {
