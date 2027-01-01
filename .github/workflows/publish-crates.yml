@@ -1,0 +1,43 @@
+# Called by release.yml (see publish-jobs in dist-workspace.toml) after the
+# GitHub Release exists. Uses crates.io trusted publishing, so there is no
+# token to store: the crate's settings on crates.io must list this repository
+# with the workflow file name "release.yml".
+name: Publish to crates.io
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-crates:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ fromJson(inputs.plan).releases[0].app_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # Lets a re-run succeed when the version was already published.
+      - id: check
+        name: Check whether this version is already on crates.io
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' -A 'lyrtui-release-workflow' "https://crates.io/api/v1/crates/lyrtui/$VERSION")
+          case "$status" in
+            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "crates.io answered $status"; exit 1 ;;
+          esac
+      - id: auth
+        if: steps.check.outputs.published == 'false'
+        uses: rust-lang/crates-io-auth-action@v1
+      - if: steps.check.outputs.published == 'false'
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

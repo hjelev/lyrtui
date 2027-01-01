@@ -24,6 +24,10 @@ The package version comes from `Cargo.toml`, so a release needs no change to `fl
 
 `packaging/build-deb.sh` repackages a released Linux tarball as a `.deb`. The release workflow runs it through `.github/workflows/build-deb.yml`, which is listed in `dist-workspace.toml`; run `dist generate` after changing that file.
 
+### Releases
+
+Pushing a version tag such as `0.3.3` starts the release workflow, which builds the packages, creates the GitHub Release, and publishes to Homebrew and crates.io. The crates.io step (`.github/workflows/publish-crates.yml`) uses [trusted publishing](https://crates.io/docs/trusted-publishing), so no token is stored in the repository.
+
 ## Common commands
 
 ```sh

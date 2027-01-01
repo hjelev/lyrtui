@@ -18,9 +18,13 @@ install-path = "CARGO_HOME"
 # Extra jobs that build release files (.github/workflows/build-deb.yml)
 global-artifacts-jobs = ["./build-deb"]
 # Publish jobs to run in CI
-publish-jobs = ["homebrew"]
+publish-jobs = ["homebrew", "./publish-crates"]
 # Whether to install an updater program
 install-updater = true
+
+# Lets the crates.io job identify itself to crates.io instead of using a token.
+[dist.github-custom-job-permissions]
+publish-crates = { contents = "read", id-token = "write" }
 
 # GitHub retired the macos-14 arm64 image that dist 0.32 picks by default.
 [dist.github-custom-runners]
