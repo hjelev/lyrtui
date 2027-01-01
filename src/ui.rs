@@ -3441,12 +3441,17 @@ fn centered_rect_abs(width: u16, height: u16, area: Rect) -> Rect {
     Rect::new(x, y, width.min(area.width), height.min(area.height))
 }
 
+/// The config modal's outer rect: a fixed part plus one row per discovered server.
+fn config_modal_popup(area: Rect, n_servers: usize) -> Rect {
+    centered_rect_abs(54, 22 + n_servers as u16, area)
+}
+
 /// Returns (popup_rect, field_rects) where `field_rects[i]` is the clickable row for config
 /// field index `i` (0=host … 10+N=image-protocol, with N discovered-server rows in between).
 /// Must mirror `draw_config_modal`'s dynamic layout exactly so click hit-testing lands on the
 /// same rows that are rendered. OK/Cancel are returned by `compute_config_modal_button_rects`.
 pub fn compute_config_modal_rects(area: Rect, n_servers: usize) -> (Rect, Vec<Rect>) {
-    let popup = centered_rect_abs(54, 22 + n_servers as u16, area);
+    let popup = config_modal_popup(area, n_servers);
     let inner_x = popup.x + 1;
     let inner_y = popup.y + 1;
     let inner_w = popup.width.saturating_sub(2);
@@ -3913,9 +3918,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
 
     let area = f.area();
     let n_servers = modal.discovered_servers.len();
-    // +1 for scan button row, +n_servers for server entries, +1 base for header growth
-    let popup_height = 22u16 + n_servers as u16;
-    let popup = centered_rect_abs(54, popup_height, area);
+    let popup = config_modal_popup(area, n_servers);
 
     f.render_widget(Clear, popup);
 
@@ -4191,7 +4194,7 @@ fn draw_config_modal(f: &mut Frame, modal: &ConfigModal, accent: Option<[u8; 3]>
 /// last inner row by the layout's flexible spacer, so their position is `popup.height - 2`
 /// regardless of how many discovered-server rows are present.
 pub fn compute_config_modal_button_rects(area: Rect, n_servers: usize) -> (Rect, [Rect; 2]) {
-    let popup = centered_rect_abs(54, 21 + n_servers as u16, area);
+    let popup = config_modal_popup(area, n_servers);
     let inner_x = popup.x + 1;
     let inner_w = popup.width.saturating_sub(2);
     let btn_y = popup.y + popup.height.saturating_sub(2);
@@ -4204,6 +4207,48 @@ pub fn compute_config_modal_button_rects(area: Rect, n_servers: usize) -> (Rect,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draw one whole frame.
+    fn render(app: &App, area: Rect) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(area.width, area.height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let (mut side, mut main) = (ListState::default(), ListState::default());
+        terminal
+            .draw(|f| {
+                draw(f, app, None, None, &mut side, &mut main, &mut HashMap::new(), "host", 9000)
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Where `needle` is drawn, as (column, row) of its first cell.
+    fn find(frame: &ratatui::buffer::Buffer, needle: &str) -> Option<(u16, u16)> {
+        let (w, h) = (frame.area.width, frame.area.height);
+        (0..h).find_map(|y| {
+            let cells: Vec<&str> = (0..w).map(|x| frame[(x, y)].symbol()).collect();
+            (0..w).find(|&x| cells[x as usize..].concat().starts_with(needle)).map(|x| (x, y))
+        })
+    }
+
+    fn connected_app() -> App {
+        let mut app = App::new(None);
+        app.connection = ConnectionState::Connected;
+        app
+    }
+
+    // Regression: the click areas assumed a modal one row shorter than the one drawn, which put
+    // them a row too high on terminals with an even number of rows.
+    #[test]
+    fn config_buttons_are_clickable_where_they_are_drawn() {
+        let mut app = connected_app();
+        app.config_modal =
+            Some(ConfigModal::new("h", 9000, None, None, false, false, "m", false, 65, "auto"));
+        for height in [40, 41] {
+            let area = Rect::new(0, 0, 120, height);
+            let drawn = find(&render(&app, area), "[ OK ]").unwrap().1;
+            assert_eq!(compute_config_modal_button_rects(area, 0).1[0].y, drawn, "height {height}");
+        }
+    }
 
     fn state_with_offset(off: usize) -> ListState {
         let mut s = ListState::default();
