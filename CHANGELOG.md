@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2027-01-01
+
 ### Added
 - `,` and `.` seek 10 seconds back and forward, `S` stops playback and `?` opens the help screen
 - `g` and a letter jumps to the entries starting with it
