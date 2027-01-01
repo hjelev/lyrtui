@@ -79,6 +79,8 @@ pub struct ServerInfo {
 
 #[derive(Debug, Clone)]
 pub struct NowPlaying {
+    /// The server's id for the track; `None` when nothing is queued.
+    pub track_id: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -370,6 +372,7 @@ impl LmsClient {
         let artwork_url = cover_url(&track, &base);
 
         Ok(NowPlaying {
+            track_id: crate::utils::json_id_to_opt_string(&track["id"]),
             title: track["title"].as_str().unwrap_or("").to_string(),
             artist: track["artist"].as_str().unwrap_or("").to_string(),
             album: track["album"].as_str().unwrap_or("").to_string(),

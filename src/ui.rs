@@ -1182,16 +1182,13 @@ fn draw_library(
         }
         LibraryView::Tracks { album_id } => {
             let label = if album_id.is_some() { "Tracks" } else { "All Tracks" };
-            let playing_title = app
-                .now_playing
-                .as_ref()
-                .map(|n| n.title.as_str())
-                .unwrap_or("");
+            let playing = app.now_playing.as_ref().and_then(|n| n.track_id.as_deref());
             let total = app.tracks.len();
             let title = format!(" {} ({}) ", label, total);
             render_two_row_view(f, app, area, &title, total, |i| {
                 let t = &app.tracks[i];
-                let is_current = t.title == playing_title && !playing_title.is_empty();
+                let id = t.id.as_ref().and_then(utils::json_id_to_opt_string);
+                let is_current = id.is_some() && id.as_deref() == playing;
                 let thumb_url = t.artwork_url.clone().or_else(|| {
                     t.id.as_ref().map(|id| {
                         crate::utils::music_image_url(
@@ -4169,6 +4166,7 @@ mod tests {
         app.players = vec![serde_json::from_value(serde_json::json!({"playerid": "A", "name": name})).unwrap()];
         app.active_player = Some("A".into());
         app.now_playing = Some(NowPlaying {
+            track_id: Some("7".into()),
             title: "Some Song".into(),
             artist: String::new(),
             album: String::new(),
@@ -4251,6 +4249,20 @@ mod tests {
         assert!(find(&render(&app, area), "Mute / unmute").is_none());
         app.help_scroll = app.help_max_scroll.get();
         assert!(find(&render(&app, area), "Mute / unmute").is_some());
+    }
+
+    // Regression: every track with the title of the current song was marked as playing.
+    #[test]
+    fn only_the_playing_track_is_marked() {
+        let mut app = playing_app("Kitchen");
+        app.main_view = MainView::Library(LibraryView::Tracks { album_id: Some("1".into()) });
+        let tracks = serde_json::json!([{"id": 6, "title": "Intro"}, {"id": 7, "title": "Intro"}]);
+        app.tracks = serde_json::from_value(tracks).unwrap();
+        app.now_playing.as_mut().unwrap().title = "Intro".into();
+        app.main_selected = 5; // neither row is highlighted
+        let frame = render(&app, Rect::new(0, 0, 120, 50));
+        let (x, y) = find(&frame, "Intro").unwrap();
+        assert_eq!((frame[(x, y)].fg, frame[(x, y + 2)].fg), (Color::White, Color::Green));
     }
 
     fn state_with_offset(off: usize) -> ListState {
